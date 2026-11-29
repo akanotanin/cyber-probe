@@ -11,6 +11,14 @@ cd "$(dirname "$0")/.." || exit 1
 # 中文 Windows 的控制台/管道是 GBK：补丁器会把子进程的 UTF-8 输出直接 print，
 # 不统一编码就会 UnicodeEncodeError（2026-11-30 复审）。只影响本脚本拉起的 python 子进程。
 export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
+# GitHub Windows 的 PATH 里 `bash` 是 WSL 启动器（没装发行版就直接报错）。
+# 测试里的 subprocess 会调 `bash`，这里把 Git Bash 提到前面（存在才加，Linux 不受影响）。
+if [ -x "/c/Program Files/Git/bin/bash.exe" ]; then
+  case ":$PATH:" in
+    *"/c/Program Files/Git/bin:"*) ;;
+    *) export PATH="/c/Program Files/Git/bin:$PATH" ;;
+  esac
+fi
 
 # 站长的 tools/common.sh（不进公开库）里有机器别名/域名等本地设定；没有就用中性默认值。
 if [ -f tools/common.sh ]; then
