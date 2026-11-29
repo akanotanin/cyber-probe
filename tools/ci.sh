@@ -19,6 +19,10 @@ if [ -x "/c/Program Files/Git/bin/bash.exe" ]; then
     *) export PATH="/c/Program Files/Git/bin:$PATH" ;;
   esac
 fi
+if [ -n "${CI:-}" ]; then
+  echo "[ci] bash=$(command -v bash 2>/dev/null || echo none)"
+  "${PY:-python3}" -c "import shutil; print('[ci] python bash=', shutil.which('bash'))" 2>/dev/null || true
+fi
 
 # 站长的 tools/common.sh（不进公开库）里有机器别名/域名等本地设定；没有就用中性默认值。
 if [ -f tools/common.sh ]; then
