@@ -25,6 +25,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      # GitHub Windows 的 PATH 里 `bash` 是 WSL 启动器（没装发行版就报错），
+      # 而补丁器/安装器测试用 subprocess 调 `bash`。把 Git Bash 放到 PATH 前面。
+      - name: Prefer Git Bash for subprocesses
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'C:/Program Files/Git/bin' >> "$GITHUB_PATH"
       - name: Generate config.js (ignored in git)
         shell: bash
         run: python tools/gen_config.py --stub --out js/config.js
