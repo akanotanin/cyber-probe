@@ -12,17 +12,8 @@ cd "$(dirname "$0")/.." || exit 1
 # 不统一编码就会 UnicodeEncodeError（2026-11-30 复审）。只影响本脚本拉起的 python 子进程。
 export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
 # GitHub Windows 的 PATH 里 `bash` 是 WSL 启动器（没装发行版就直接报错）。
-# 测试里的 subprocess 会调 `bash`，这里把 Git Bash 提到前面（存在才加，Linux 不受影响）。
-if [ -x "/c/Program Files/Git/bin/bash.exe" ]; then
-  case ":$PATH:" in
-    *"/c/Program Files/Git/bin:"*) ;;
-    *) export PATH="/c/Program Files/Git/bin:$PATH" ;;
-  esac
-fi
-if [ -n "${CI:-}" ]; then
-  echo "[ci] bash=$(command -v bash 2>/dev/null || echo none)"
-  "${PY:-python3}" -c "import shutil; print('[ci] python bash=', shutil.which('bash'))" 2>/dev/null || true
-fi
+# GitHub runner 上 Git Bash 与 WSL 的 PATH 解析不稳定，所以 CI 只跑 Ubuntu；
+# Windows 用本机 Git Bash 跑 `tools/ci.sh --fast`（2026-11-30 复审）。
 
 # 站长的 tools/common.sh（不进公开库）里有机器别名/域名等本地设定；没有就用中性默认值。
 if [ -f tools/common.sh ]; then
