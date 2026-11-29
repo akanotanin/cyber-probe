@@ -48,6 +48,8 @@ cp -r js vendor build/pack/site/
 rm -rf build/pack/site/vendor/models build/pack/site/vendor/flags
 cp server/farm_server.py server/test_server.py build/pack/server/
 cp tools/nginx_patch.py tools/caddy_patch.py tools/vhost.py tools/cachebust.py tools/gen_config.py tools/fetch_models.sh tools/fetch_flags.sh build/pack/tools/
+# 模型哈希清单（若维护者已生成）：安装时 fetch_models.sh 会按它校验 CDN 文件。
+[ -f tools/models.sha256 ] && cp tools/models.sha256 build/pack/tools/models.sha256 || true
 cp systemd/cyber-probe.service build/pack/systemd/
 $PY tools/gen_config.py --stub --out build/pack/site/js/config.js
 

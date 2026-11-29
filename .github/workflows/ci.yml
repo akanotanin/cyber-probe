@@ -9,8 +9,12 @@ on:
 
 jobs:
   fast:
-    name: fast gate
-    runs-on: ubuntu-latest
+    name: fast gate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     env:
       PY: python
     steps:

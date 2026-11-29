@@ -12,6 +12,7 @@ import io, os, re, shutil, subprocess, sys, pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MUT = ROOT / "build" / "mut"
+BASH = os.environ.get('CP_BASH') or 'bash'
 
 MUTATIONS = [
     # (名字, 文件, 搜索串, 替换串, 期望变红的门禁在 ✗ 行里的关键字)
@@ -63,7 +64,7 @@ def run_ci():
     #   420s），裸调用会让整轮变异测试 traceback 崩掉、副本目录残留，而不是「报告超时」
     #   （2026-11-20 复审 #11）。
     try:
-        r = subprocess.run(["bash", "tools/ci.sh", "--fast"], cwd=str(MUT),
+        r = subprocess.run([BASH, "tools/ci.sh", "--fast"], cwd=str(MUT),
                            capture_output=True, text=True, timeout=300)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except subprocess.TimeoutExpired as e:

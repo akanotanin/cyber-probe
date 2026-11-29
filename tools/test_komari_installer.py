@@ -14,8 +14,15 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+BASH = os.environ.get('CP_BASH') or 'bash'
 HDR = ROOT / 'tools' / 'run_header.sh'
 fails = []
+
+if os.name == 'nt' and os.environ.get('CP_BASH'):
+    # 这个用例模拟 Linux 的 systemd/docker + `/usr/bin:/bin` 路径；Git Bash 的 PATH 语义不同，
+    # 在 Windows 上跑会误判（真实 Linux CI 覆盖同一逻辑）。Windows 只跑其余 fast 门禁。
+    print('SKIP  Windows + CP_BASH：detect_hub 的 systemd/docker 模拟依赖 Unix PATH（Linux CI 覆盖）')
+    sys.exit(0)
 
 
 def check(name, cond, detail=''):
@@ -61,7 +68,28 @@ printf 'KIND=%s|PORT=%s|URL=%s|DB=%s\\n' "$HUB_KIND" "$HUB_PORT" "$KOMARI_URL" "
 [ -n "$NEZHA_URL" ] && printf 'NZURL=%s\\n' "$NEZHA_URL"
 exit 0
 '''
-    env = {'PATH': path, 'HOME': str(tmp)}
+    env = dict(os.environ)
+    # Git Bash 的 PATH 用 ':' 分隔、/c/... 形式；Windows 原生 PATH 是 ';' + C:\...
+    # 直接混用会让假 docker 找不到（Linux 不受影响）。
+    def _posix(p):
+        if os.name != 'nt':
+            return str(p)
+        try:
+            return subprocess.check_output(['cygpath', '-u', str(p)], text=True).strip()
+        except Exception:
+            return str(p)
+
+    def _posix_path(p):
+        if os.name != 'nt':
+            return str(p)
+        try:
+            return subprocess.check_output(['cygpath', '-p', '-u', str(p)], text=True).strip()
+        except Exception:
+            return str(p)
+
+    env['PATH'] = _posix(bin_dir) + ':' + path + ':' + _posix_path(env.get('PATH', ''))
+    env['HOME'] = str(tmp)
+    env.setdefault('CP_BASH', BASH)
     # 临时文件而不是管道：部分 Windows 沙箱会拒绝 CreatePipe（WinError 5）；Linux 行为不变。
     fd_o, po = tempfile.mkstemp(prefix='cp-inst-', suffix='.out')
     fd_e, pe = tempfile.mkstemp(prefix='cp-inst-', suffix='.err')
@@ -69,7 +97,7 @@ exit 0
     os.close(fd_e)
     try:
         with open(po, 'w', encoding='utf-8') as fo, open(pe, 'w', encoding='utf-8') as fe:
-            p = subprocess.run(['bash', '-c', script], stdout=fo, stderr=fe, env=env)
+            p = subprocess.run([BASH, '-c', script], stdout=fo, stderr=fe, env=env)
         out = pathlib.Path(po).read_text(encoding='utf-8', errors='replace')
         err = pathlib.Path(pe).read_text(encoding='utf-8', errors='replace')
     finally:

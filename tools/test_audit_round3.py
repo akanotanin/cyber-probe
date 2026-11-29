@@ -20,6 +20,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PY = sys.executable
+BASH = os.environ.get('CP_BASH') or 'bash'
 NGX = ROOT / 'tools' / 'nginx_patch.py'
 CAD = ROOT / 'tools' / 'caddy_patch.py'
 VHOST = ROOT / 'tools' / 'vhost.py'
@@ -174,6 +175,8 @@ check('vhost(nginx)：重装保留 HSTS', 'Strict-Transport-Security' in new5, n
 check('vhost(nginx)：旧 443 会补回 HTTP→HTTPS 跳转',
       'if ($scheme != "https")' in new5 and 'return 301 https://$host$request_uri' in new5, new5)
 check('vhost(nginx)：静态块带 CSP', 'Content-Security-Policy' in new5, new5)
+check('vhost(nginx)：/js/ 长缓存 + gzip',
+      'location ^~ /js/' in new5 and 'max-age=31536000' in new5 and 'gzip on' in new5, new5)
 check('vhost(nginx)：新 webroot 生效', 'root /srv/new;' in new5, new5)
 
 # ---- ⑥ nginx：连续空行不被重排；CRLF 保持 ----
@@ -253,7 +256,7 @@ try:
     write_noeol(cf, 'a.test {\n\treverse_proxy 127.0.0.1:9999\n}\n\n'
                     'example.com\n{\n\treverse_proxy 127.0.0.1:28080\n}\n')
     # 用 cwd + 相对路径：Windows 的 C:\... 传给 MSYS bash 会被反斜杠吃掉
-    got = subprocess.run(['bash', '-c', '. ./cbh.sh; caddy_block_head ./Caddyfile 7'],
+    got = subprocess.run([BASH, '-c', '. ./cbh.sh; caddy_block_head ./Caddyfile 7'],
                          capture_output=True, text=True, cwd=str(d8),
                          stdin=subprocess.DEVNULL).stdout.strip()
     check('安装器：Caddy 的 `{` 单独一行时能认出 example.com', got == 'example.com', repr(got))
@@ -363,6 +366,16 @@ class _RemoteW:
 check('client_ip：非回环对端不信任伪造的 X-Real-IP',
       farm.client_ip({'x-real-ip': '198.51.100.7'}, _RemoteW()) == '203.0.113.50',
       farm.client_ip({'x-real-ip': '198.51.100.7'}, _RemoteW()))
+
+check('Origin：同源放行', farm.origin_allowed('https://farm.test', 'farm.test'))
+check('Origin：带端口同源放行', farm.origin_allowed('https://farm.test:8443', 'farm.test:8443'))
+check('Origin：本机跨端口（?ws= 调试）放行',
+      farm.origin_allowed('http://127.0.0.1:8899', '127.0.0.1:28910'))
+check('Origin：IPv6 本机跨端口放行',
+      farm.origin_allowed('http://[::1]:8899', '[::1]:28910'))
+check('Origin：跨站拒绝', not farm.origin_allowed('https://evil.test', 'farm.test'))
+check('Origin：null 拒绝', not farm.origin_allowed('null', 'farm.test'))
+check('Origin：非浏览器无 Origin 放行', farm.origin_allowed(None, 'farm.test'))
 
 _g = farm.Game(tick_hz=20, geese=0, dogs=0)
 _allowed = [_g._allow_new_conn('203.0.113.9') for _ in range(farm.MAX_NEW_PER_IP_PER_MIN + 1)]

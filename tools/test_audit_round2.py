@@ -85,6 +85,8 @@ check('caddy_patch：/chicken 的 301 带显式 matcher（redir * /chicken/ 301�
       'redir * /chicken/ 301' in body2b, body2b[-300:])
 check('caddy_patch：静态块带 CSP 安全头',
       'Content-Security-Policy' in body2b and 'X-Content-Type-Options' in body2b, body2b[-400:])
+check('caddy_patch：版本化资源长缓存 + gzip',
+      'max-age=31536000' in body2b and 'encode zstd gzip' in body2b, body2b[-400:])
 
 # ③ nginx_patch.py：单行块只删自己
 d3 = tmp / 'nginx'

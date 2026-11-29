@@ -76,7 +76,7 @@ sudo bash cyber-probe.run config --geese 3 --show-web 0 --hot-max 2
 - **`js/config.js` 只有**任务名、间隔、国旗码；不导出主机名/IP、节点 UUID、`target` 字段。**任务名本身会公开**——如果任务名就是目标域名/URL，它同样会出现在这个文件里，请用中性名称。
 - 国旗码在 monitor 模式下由目标 IP 查得（只发公网地址，内网/环回地址不会被发给第三方；可用 `--no-geo` 完全关闭）。
 - **实时数据**：Komari `/chicken/api/clients`、哪吒 `/chicken/api/v1/ws/server`；安装器自动补 WebSocket 反代。
-- **自托管**：模型/国旗默认只从本站 `vendor/` 加载；只有显式 `--allow-remote-models` 时才允许在本地缺模型时访问模型源。联机服只监听回环；NPC 白名单只允许真实节点/任务 id。
+- **自托管**：模型/国旗默认只从本站 `vendor/` 加载；只有显式 `--allow-remote-models` 时才允许在本地缺模型时访问模型源。模型下载可用 `tools/models.sha256` 校验（`bash tools/gen_model_hashes.sh` 生成），拒绝与清单不符的文件。联机服只监听回环；NPC 白名单只允许真实节点/任务 id。
 
 ## 本地开发
 
@@ -85,10 +85,13 @@ python3 tools/gen_config.py --stub --out js/config.js
 python3 tools/gen_config.py --komari http://127.0.0.1:25774 --out js/config.js
 python3 tools/gen_config.py --nezha http://127.0.0.1:8008 --out js/config.js
 MOCK_UPSTREAM=https://hub.example.com python mock/serve.py 8899
+MOCK_API=1 python mock/serve.py 8899          # 内置 fixtures，不需要真 hub
 python mock/komari.py 8898
 python mock/nezha.py 8896
 python server/farm_server.py --port 28910
 bash tools/ci.sh
+bash tools/ci.sh --with-browser               # 没有 MOCK_UPSTREAM 时用 fixtures 跑冒烟
+bash tools/gen_model_hashes.sh                # 生成/更新模型哈希清单（可选）
 ```
 
 联机调试：`http://127.0.0.1:8899/chicken/?ws=ws://127.0.0.1:28910/ws`；哪吒 mock 直接 `python mock/nezha.py 8896`，打开 `http://127.0.0.1:8896/chicken/?debug&nomodels`。`?debug` 会把状态挂到 `window.__farm`。

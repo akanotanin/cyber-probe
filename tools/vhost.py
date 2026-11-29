@@ -35,6 +35,9 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
+# Windows/GitHub Actions: 由 ci.sh 导出 Git Bash 的绝对路径，避免 subprocess 命中 WSL 的 bash。
+BASH = os.environ.get('CP_BASH') or 'bash'
+
 NGINX_DIR = '/etc/nginx/conf.d'
 CADDY_CONF = '/etc/caddy/Caddyfile'
 CADDY_DIR = '/etc/caddy/conf.d'
@@ -51,7 +54,7 @@ TLS_LINE = re.compile(
 
 
 def run(cmd, check=True):
-    p = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True)
+    p = subprocess.run([BASH, '-c', cmd], capture_output=True, text=True)
     out = (p.stdout or '').strip()
     err = (p.stderr or '').strip()
     if check and p.returncode != 0:
@@ -122,7 +125,7 @@ server {{
     location ^~ /api/ {{
         proxy_pass http://127.0.0.1:{a.hub_port}/api/;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Real-IP         $remote_addr;
@@ -134,7 +137,7 @@ server {{
     location ^~ /admin {{
         proxy_pass http://127.0.0.1:{a.hub_port};
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Real-IP         $remote_addr;
@@ -149,7 +152,7 @@ server {{
         proxy_http_version 1.1;
         proxy_set_header Upgrade    $http_upgrade;
         proxy_set_header Connection "upgrade";
-        proxy_set_header Host              $host;
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Real-IP         $remote_addr;
@@ -158,6 +161,33 @@ server {{
         proxy_buffering off;
         proxy_read_timeout 1h;
         proxy_send_timeout 1h;
+    }}
+
+    # 版本化 JS / 模型：长缓存；index.html 与其余静态仍 no-cache。
+    location ^~ /js/ {{
+        root {_nginx_path(a.webroot)};
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        gzip on;
+        gzip_types application/javascript text/css application/json image/svg+xml;
+        gzip_min_length 1024;
+        gzip_vary on;
+    }}
+
+    location ^~ /vendor/ {{
+        root {_nginx_path(a.webroot)};
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        gzip on;
+        gzip_types application/javascript text/css application/json image/svg+xml;
+        gzip_min_length 1024;
+        gzip_vary on;
     }}
 
     # 静态资源：带版本号查不到就回 index（单页，没有路由，404 也无所谓）
@@ -169,6 +199,10 @@ server {{
         add_header Referrer-Policy "no-referrer" always;
         add_header X-Frame-Options "DENY" always;
         add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        gzip on;
+        gzip_types application/javascript text/css application/json image/svg+xml;
+        gzip_min_length 1024;
+        gzip_vary on;
     }}
 }}
 """
@@ -193,15 +227,41 @@ def caddy_body(a):
 \t\t\theader_up X-Real-IP {{remote_host}}
 \t\t}}
 \t}}
-\thandle {{
+\thandle /js/* {{
 \t\troot * {a.webroot}
 \t\tfile_server
 \t\theader {{
+\t\t\tCache-Control "public, max-age=31536000, immutable"
 \t\t\tX-Content-Type-Options "nosniff"
 \t\t\tReferrer-Policy "no-referrer"
 \t\t\tX-Frame-Options "DENY"
 \t\t\tContent-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 \t\t}}
+\t\tencode zstd gzip
+\t}}
+\thandle /vendor/* {{
+\t\troot * {a.webroot}
+\t\tfile_server
+\t\theader {{
+\t\t\tCache-Control "public, max-age=31536000, immutable"
+\t\t\tX-Content-Type-Options "nosniff"
+\t\t\tReferrer-Policy "no-referrer"
+\t\t\tX-Frame-Options "DENY"
+\t\t\tContent-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+\t\t}}
+\t\tencode zstd gzip
+\t}}
+\thandle {{
+\t\troot * {a.webroot}
+\t\tfile_server
+\t\theader {{
+\t\t\tCache-Control "no-cache"
+\t\t\tX-Content-Type-Options "nosniff"
+\t\t\tReferrer-Policy "no-referrer"
+\t\t\tX-Frame-Options "DENY"
+\t\t\tContent-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+\t\t}}
+\t\tencode zstd gzip
 \t}}
 }}
 """

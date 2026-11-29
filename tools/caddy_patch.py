@@ -36,6 +36,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 # 子进程 stdout 编码跟随区域设置；显式 UTF-8 才能和「UTF-8 打开的临时输出文件」对齐。
 _UTF8_ENV = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+BASH = os.environ.get('CP_BASH') or 'bash'
 
 ARGS = list(sys.argv[1:])
 LOCAL = '--local' in ARGS
@@ -138,15 +139,41 @@ handle __PREFIX__ws {
 \t\theader_up X-Real-IP {remote_host}
 \t}
 }
-handle_path __PREFIX__* {
+handle_path __PREFIX__js/* {
 \troot * __WEBROOT__
 \tfile_server
 \theader {
+\t\tCache-Control "public, max-age=31536000, immutable"
 \t\tX-Content-Type-Options "nosniff"
 \t\tReferrer-Policy "no-referrer"
 \t\tX-Frame-Options "DENY"
 \t\tContent-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 \t}
+\tencode zstd gzip
+}
+handle_path __PREFIX__vendor/* {
+\troot * __WEBROOT__
+\tfile_server
+\theader {
+\t\tCache-Control "public, max-age=31536000, immutable"
+\t\tX-Content-Type-Options "nosniff"
+\t\tReferrer-Policy "no-referrer"
+\t\tX-Frame-Options "DENY"
+\t\tContent-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+\t}
+\tencode zstd gzip
+}
+handle_path __PREFIX__* {
+\troot * __WEBROOT__
+\tfile_server
+\theader {
+\t\tCache-Control "no-cache"
+\t\tX-Content-Type-Options "nosniff"
+\t\tReferrer-Policy "no-referrer"
+\t\tX-Frame-Options "DENY"
+\t\tContent-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+\t}
+\tencode zstd gzip
 }
 handle __PREFIX_NS__ {
 \t# ⚠ 必须显式写 `*` 当 matcher：`redir /chicken/ 301` 会被 Caddy 解析成
@@ -165,6 +192,7 @@ IMPORT_LINE = 'import ' + SNIPPET
 
 REMOTE_ADD = r'''
 import sys, os, shutil, datetime, pathlib, base64, re
+BASH = os.environ.get('CP_BASH') or 'bash'
 conf = pathlib.Path(os.path.realpath(sys.argv[1]))
 snippet_path = pathlib.Path(sys.argv[2])
 body = base64.b64decode(sys.argv[3]).decode()
@@ -361,7 +389,7 @@ print("PATCHED  " + ("；".join(notes) if notes else "只刷新片段") + "  片
 # 写完先自检：不过就**回滚**（Caddyfile 坏了会让整站起不来，绝不能留着）
 if validate:
     import subprocess
-    p = subprocess.run(['bash', '-c', validate], capture_output=True, text=True,
+    p = subprocess.run([BASH, '-c', validate], capture_output=True, text=True,
                        encoding='utf-8', errors='replace')
     if p.returncode != 0:
         shutil.copy2(bak_conf, conf)
@@ -377,6 +405,7 @@ if validate:
 
 REMOTE_REMOVE = r'''
 import sys, os, shutil, datetime, pathlib, subprocess
+BASH = os.environ.get('CP_BASH') or 'bash'
 conf = pathlib.Path(os.path.realpath(sys.argv[1]))
 snippet_path = pathlib.Path(sys.argv[2])
 import_line = sys.argv[3]
@@ -438,7 +467,7 @@ print("REMOVED  " + "；".join(notes) + "  备份 -> " + str(bak_conf))
 
 # 卸载也要「自检不过就回滚」：以前只校验不回滚（Caddyfile 坏了 caddy 直接起不来）
 if validate:
-    p = subprocess.run(['bash', '-c', validate], capture_output=True, text=True,
+    p = subprocess.run([BASH, '-c', validate], capture_output=True, text=True,
                        encoding='utf-8', errors='replace')
     if p.returncode != 0:
         shutil.copy2(bak_conf, conf)
@@ -500,7 +529,7 @@ def run_py(script_text, extra):
 
 def run_cmd(cmd, ignore_fail=False):
     if LOCAL:
-        r = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True,
+        r = subprocess.run([BASH, '-c', cmd], capture_output=True, text=True,
                            encoding='utf-8', errors='replace')
     else:
         r = subprocess.run(['ssh', HOST, cmd], capture_output=True, text=True,

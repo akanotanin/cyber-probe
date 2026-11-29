@@ -28,6 +28,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PY = sys.executable
+BASH = os.environ.get('CP_BASH') or 'bash'
 NGX = ROOT / 'tools' / 'nginx_patch.py'
 CAD = ROOT / 'tools' / 'caddy_patch.py'
 GEN = ROOT / 'tools' / 'gen_config.py'
@@ -225,7 +226,7 @@ script = (hdr[hdr.index('url_js_str() {'):hdr.index('write_options() {')] +
           "printf 'window.CP_OPTIONS = {\\n  modelFallback: \"%s\",\\n};\\n' \"$(url_js_str \"$1\")\"")
 sp = TMP / 'gen.sh'
 write_noeol(sp, '#!/usr/bin/env bash\nset -eu\n' + script + '\n')
-r = subprocess.run(['bash', str(sp), "http://x/a'b<c\\d"], capture_output=True, text=True,
+r = subprocess.run([BASH, str(sp), "http://x/a'b<c\\d"], capture_output=True, text=True,
                    encoding='utf-8', errors='replace')
 body = r.stdout
 check('run_header：带引号/尖括号的模型源产出的 JS 不含裸引号', "'" not in body.split('modelFallback:')[1].split(',')[0],
@@ -248,7 +249,7 @@ echo "left=$left"
 echo "target_still_there=$([ -f "$f" ] && echo 1 || echo 0)"
 echo "newest_kept=$(ls -1t "$d" | grep '\.bak-' | head -1)"
 ''')
-r = subprocess.run(['bash', str(bak_test)], capture_output=True, text=True,
+r = subprocess.run([BASH, str(bak_test)], capture_output=True, text=True,
                    encoding='utf-8', errors='replace')
 check('run_header：带空格的文件名也能正常轮换（只留 BAK_KEEP 份）',
       'left=2' in r.stdout and 'target_still_there=1' in r.stdout,
@@ -278,7 +279,7 @@ write_unit
 echo "---"
 cat "$WORK/out.service"
 """)
-r = subprocess.run(['bash', str(unit_test)], capture_output=True, text=True,
+r = subprocess.run([BASH, str(unit_test)], capture_output=True, text=True,
                    encoding='utf-8', errors='replace')
 out = r.stdout
 tail_out = out.split('---')[-1]

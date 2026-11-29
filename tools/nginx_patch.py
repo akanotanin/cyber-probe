@@ -32,6 +32,8 @@ for _stream in (sys.stdout, sys.stderr):
 # 子进程的 stdout 编码跟随区域设置，必须显式让它走 UTF-8 ——
 # 否则「UTF-8 打开的输出文件」里实际是 GBK 字节，父进程按 UTF-8 读会得到 U+FFFD。
 _UTF8_ENV = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+# CI/Windows: GitHub runner 的 `bash` 可能是 WSL 启动器；由 tools/ci.sh 导出 Git Bash 的绝对路径。
+BASH = os.environ.get('CP_BASH') or 'bash'
 
 ARGS = list(sys.argv[1:])
 LOCAL = '--local' in ARGS
@@ -47,6 +49,12 @@ PREFIX = '/chicken/'       # 对外挂载路径（用户可用 --path 改成 /fa
 WS_PORT = '28910'          # <前缀>ws 反代到的联机服端口
 HUB_PORT = '28080'         # /chicken/api/ 反代到的 hub 端口
 WEBROOT = '/var/www/cyber-probe'   # 静态站目录（location 里用 alias 指过来，目录名任意）
+
+
+def _q_path(p):
+    """nginx 的 alias 按空白切词：含空格的路径加引号（安装器已提前拒绝，这里兜底）。"""
+    s = str(p or '')
+    return '"%s"' % s if any(ch.isspace() for ch in s) else s
 DOMAIN = ''                        # 只用于日志，不确定就不填
 # 数据源：决定 /api 里哪个 WebSocket 需要单独的 Upgrade location。
 #   komari（默认，兼容旧调用）/ monitor → /api/clients
@@ -193,15 +201,44 @@ __API_CLIENTS__
         # cyber-probe：hub API 反代（卸载按这行认领，别误删用户自己的同路径块）
         proxy_pass http://127.0.0.1:__HUB_PORT__/api/;
         proxy_http_version 1.1;
-        proxy_set_header Host              $host;
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Real-IP         $remote_addr;
         add_header Cache-Control "no-store" always;      # 探针数据不缓存
     }
 
+    # cyber-probe：JS / 模型是带 ?v= 的版本化 URL，可以长缓存；index.html 仍走 no-cache。
+    # 这两个前缀比下面的 __PREFIX__ 长，nginx 会优先匹配它们。
+    location ^~ __PREFIX__js/ {
+        alias __WEBROOT__/js/;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        gzip on;
+        gzip_types application/javascript text/css application/json image/svg+xml;
+        gzip_min_length 1024;
+        gzip_vary on;
+    }
+
+    # cyber-probe：版本化模型/第三方资源（卸载按这行认领）
+    location ^~ __PREFIX__vendor/ {
+        alias __WEBROOT__/vendor/;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        gzip on;
+        gzip_types application/javascript text/css application/json image/svg+xml;
+        gzip_min_length 1024;
+        gzip_vary on;
+    }
+
     location ^~ __PREFIX__ {
-        alias __WEBROOT__/;
+        alias __WEBROOT_Q__;
         index index.html;
         add_header Cache-Control "no-cache" always;      # 站点很小，改了立刻可见
         # 安全响应头：农场与监控后台同源，XSS 的影响会被放大。CSP 先只允许本站脚本
@@ -210,6 +247,10 @@ __API_CLIENTS__
         add_header Referrer-Policy "no-referrer" always;
         add_header X-Frame-Options "DENY" always;
         add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        gzip on;
+        gzip_types application/javascript text/css application/json image/svg+xml;
+        gzip_min_length 1024;
+        gzip_vary on;
     }
 """
 
@@ -222,7 +263,7 @@ WS_BLOCK = """    # cyber-probe 联机游戏服（Python asyncio，systemd: cybe
         proxy_http_version 1.1;
         proxy_set_header Upgrade    $http_upgrade;
         proxy_set_header Connection "upgrade";
-        proxy_set_header Host              $host;
+        proxy_set_header Host              $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Real-IP         $remote_addr;
@@ -243,8 +284,10 @@ API_CLIENTS = NEZHA_CLIENTS if SOURCE == 'nezha' else KOMARI_CLIENTS
 # 换数据源时要把上一家的 exact 块摘掉，不能两家同时留着（同一路径不会同时用到，
 # 但旧块的 proxy_pass 会指向错的端口/path，卸载也会留下孤儿）。
 OTHER_CLIENTS = KOMARI_CLIENTS if SOURCE == 'nezha' else NEZHA_CLIENTS
+WEBROOT_Q = _q_path(WEBROOT.rstrip('/') + '/')
 API_AND_STATIC = (API_AND_STATIC.replace('__API_CLIENTS__', API_CLIENTS)
                                  .replace('__HUB_PORT__', HUB_PORT)
+                                 .replace('__WEBROOT_Q__', WEBROOT_Q)
                                  .replace('__WEBROOT__', WEBROOT)
                                  .replace('__PREFIX_NS__', PREFIX_NS)
                                  .replace('__PREFIX__', PREFIX))
@@ -258,6 +301,7 @@ API_CHUNK = API_AND_STATIC + "\n"
 
 REMOTE_ADD = r'''
 import sys, os, shutil, datetime, pathlib, base64, subprocess, re
+BASH = os.environ.get('CP_BASH') or 'bash'
 conf = pathlib.Path(os.path.realpath(sys.argv[1]))   # 站点常是 sites-enabled/x → sites-available/x 的软链
 api_static = base64.b64decode(sys.argv[2]).decode()
 ws_block = base64.b64decode(sys.argv[3]).decode()
@@ -633,7 +677,7 @@ print("PATCHED " + "+".join(changed) + "  备份 -> " + str(bak))
 
 # 写完先自检：不过就**回滚**——绝不能把别人的 web 服务留在坏配置上（reload 后整站 502）。
 if validate:
-    p = subprocess.run(['bash', '-c', validate], capture_output=True, text=True,
+    p = subprocess.run([BASH, '-c', validate], capture_output=True, text=True,
                        encoding='utf-8', errors='replace')
     if p.returncode != 0:
         shutil.copy2(bak, conf)
@@ -645,6 +689,7 @@ if validate:
 
 REMOTE_REMOVE = r'''
 import sys, os, shutil, datetime, pathlib, base64, re, subprocess
+BASH = os.environ.get('CP_BASH') or 'bash'
 conf = pathlib.Path(os.path.realpath(sys.argv[1]))
 args = sys.argv[2:]
 validate = ''
@@ -700,7 +745,7 @@ def drop_block(text, needle):
     #   安装时没动用户的块、卸载却会把它删掉（多 server 复现）。只认我们自己的注释/头。
     # Connection "upgrade" 也可能出现在用户自己的 WebSocket location 里；只认更专用的
     # CF-IPCountry（我们插的）、cyber-probe 注释、静态站专属 no-cache 文案。
-    sig = ('CF-IPCountry', 'cyber-probe', '站点很小，改了立刻可见')
+    sig = ('CF-IPCountry', 'cyber-probe', '站点很小，改了立刻可见', 'public, max-age=31536000')
     lines = text.splitlines(keepends=True)
     out, i, n, dropped = [], 0, len(lines), 0
     while i < n:
@@ -766,8 +811,11 @@ def drop_block(text, needle):
     return "".join(out), dropped
 
 for needle in ("__PREFIX__ws", "__PREFIX__api/", "__PREFIX__"):
-    src, k = drop_block(src, needle)
-    if k:
+    # 一次可能留下多个同前缀块（/js/、/vendor/、静态），逐个摘到没有为止
+    while True:
+        src, k = drop_block(src, needle)
+        if not k:
+            break
         notes.append("按路径摘 " + needle)
 src, k = drop_block(src, "= __PREFIX_NS__")
 if k:
@@ -827,7 +875,7 @@ print("REMOVED " + "; ".join(notes) + "  备份 -> " + str(bak))
 
 # 卸载同样「自检不过就回滚」：以前只校验不回滚，改坏了别人的 nginx，现场连原件都没了
 if validate:
-    p = subprocess.run(['bash', '-c', validate], capture_output=True, text=True,
+    p = subprocess.run([BASH, '-c', validate], capture_output=True, text=True,
                        encoding='utf-8', errors='replace')
     if p.returncode != 0:
         shutil.copy2(bak, conf)
@@ -891,7 +939,7 @@ def run_py(script_text, extra):
 
 def run_cmd(cmd):
     if LOCAL:
-        r = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True,
+        r = subprocess.run([BASH, '-c', cmd], capture_output=True, text=True,
                            encoding='utf-8', errors='replace')
     else:
         r = subprocess.run(['ssh', HOST, cmd], capture_output=True, text=True,

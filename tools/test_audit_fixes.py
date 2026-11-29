@@ -59,6 +59,8 @@ check('tab 缩进：三块都在', ('location ^~ /farm/api/' in out and 'locatio
                              and 'alias /srv/site/' in out))
 check('tab 缩进：静态块带 CSP / nosniff',
       'Content-Security-Policy' in out and 'X-Content-Type-Options' in out)
+check('tab 缩进：版本化 JS 长缓存 + gzip',
+      'max-age=31536000' in out and 'gzip on' in out and 'location ^~ /farm/js/' in out)
 check('tab 缩进：缩进跟随锚点（不是硬编码 4 空格）', '\tlocation = /farm/ws' in out)
 r = ngx_remove(tab)
 check('tab 缩进：卸载零残留', tab.read_text(encoding='utf-8') == tab_src,

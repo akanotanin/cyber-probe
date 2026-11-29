@@ -11,9 +11,12 @@ cd "$(dirname "$0")/.." || exit 1
 # 中文 Windows 的控制台/管道是 GBK：补丁器会把子进程的 UTF-8 输出直接 print，
 # 不统一编码就会 UnicodeEncodeError（2026-11-30 复审）。只影响本脚本拉起的 python 子进程。
 export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
-# GitHub Windows 的 PATH 里 `bash` 是 WSL 启动器（没装发行版就直接报错）。
-# GitHub runner 上 Git Bash 与 WSL 的 PATH 解析不稳定，所以 CI 只跑 Ubuntu；
-# Windows 用本机 Git Bash 跑 `tools/ci.sh --fast`（2026-11-30 复审）。
+# Windows 上 subprocess 里的裸 `bash` 可能命中 WSL 启动器（GitHub runner 就是）。
+# 把 Git Bash 的**绝对路径**交给测试/补丁器（CP_BASH），它们不再依赖 PATH 解析。
+if [ -z "${CP_BASH:-}" ] && command -v cygpath >/dev/null 2>&1; then
+  CP_BASH="$(cygpath -w "$(command -v bash)")"
+  export CP_BASH
+fi
 
 # 站长的 tools/common.sh（不进公开库）里有机器别名/域名等本地设定；没有就用中性默认值。
 if [ -f tools/common.sh ]; then
@@ -324,7 +327,7 @@ rm -rf "$PT"
 # ── 3b) 审查回归（2026-11-03 报告）：多 server / tab 缩进的插入锚点、卸载失败回滚、
 #        cachebust 真的换版本号、用户自己写的 location 不被误删、NPC 名额不能被一条消息占满。
 REG_FAIL=""
-for t in tools/test_audit_fixes.py tools/test_audit_caddy.py tools/test_audit_server.py tools/test_audit_round2.py tools/test_audit_round3.py tools/test_audit_round4.py tools/test_privacy.py tools/test_komari_config.py tools/test_komari_installer.py tools/test_nezha_config.py tools/test_nezha_proxy.py; do
+for t in tools/test_audit_fixes.py tools/test_audit_caddy.py tools/test_audit_server.py tools/test_audit_round2.py tools/test_audit_round3.py tools/test_audit_round4.py tools/test_privacy.py tools/test_model_hashes.py tools/test_komari_config.py tools/test_komari_installer.py tools/test_nezha_config.py tools/test_nezha_proxy.py; do
   OUT="$($PY "$t" 2>&1)"; RC=$?
   if [ "$RC" = 0 ]; then
     ok "$(basename "$t") 全绿"
@@ -540,17 +543,22 @@ fi
 # ── 5) 可选：headless 浏览器断言 ──────────────────────────────────────────
 step "5/5 浏览器断言"
 if [ "$WITH_BROWSER" = 1 ]; then
-  # mock 必须有真 hub 才能给前端喂数据（公开仓库里不写死任何人的 hub 地址）：
-  # ⚠ 没给 MOCK_UPSTREAM 时 mock 会**立刻 exit 2**，然后断言全变成「读不到探针数据」——
-  #   那种假失败比直接跳过难查得多。所以这里先判，再把 local common.sh 的域名当默认值。
+  # 有真 hub 就跑完整的 cdp_test（作者站点口径）；没有就用内置 fixtures 跑自包含冒烟。
   MOCK_UP="${MOCK_UPSTREAM:-}"
   [ -z "$MOCK_UP" ] && [ -n "${DOMAIN:-}" ] && MOCK_UP="https://$DOMAIN"
+  USE_FIXTURE=0
   if [ -z "$MOCK_UP" ]; then
-    say "跳过（要跑就设 MOCK_UPSTREAM=https://你的hub；本机没有 hub 地址时前端拿不到任何数据）"
+    USE_FIXTURE=1
+    say "（没有 MOCK_UPSTREAM → 用 mock/ 内置 fixtures 跑自包含冒烟）"
   else
-  say "（要 node + Chrome，且一次只跑一个浏览器测试；数据源 $MOCK_UP）"
+    say "（要 node + Chrome；数据源 $MOCK_UP）"
+  fi
   free_port 8899
-  MOCK_UPSTREAM="$MOCK_UP" $PY mock/serve.py 8899 >"$CIT/ci-mock.log" 2>&1 &
+  if [ "$USE_FIXTURE" = 1 ]; then
+    MOCK_API=1 $PY mock/serve.py 8899 >"$CIT/ci-mock.log" 2>&1 &
+  else
+    MOCK_UPSTREAM="$MOCK_UP" $PY mock/serve.py 8899 >"$CIT/ci-mock.log" 2>&1 &
+  fi
   MOCK=$!
   for _ in $(seq 1 40); do curl -s -o /dev/null -m 2 "http://127.0.0.1:8899/" 2>/dev/null && break; sleep 0.3; done
   $PY server/farm_server.py --port "$WS_PORT" >"$CIT/ci-ws.log" 2>&1 &
@@ -560,14 +568,22 @@ if [ "$WITH_BROWSER" = 1 ]; then
   #   · 站点挂在 /chicken/ 下（根路径是 hub 首页）
   #   · window.__farm 只在 ?debug 时挂出来
   #   · 本地没法经 Cloudflare（拿不到 CF-IPCountry），访客国旗那条断言要靠 ?cc= 自报 —— 少了它必红一条
-  if node tools/cdp_test.mjs "http://127.0.0.1:8899/chicken/?debug&cc=JP&ws=ws://127.0.0.1:$WS_PORT" 2>&1 | tail -8; then
-    ok "cdp_test.mjs 全绿"
+  BROWSER="http://127.0.0.1:8899/chicken/?debug&cc=JP&ws=ws://127.0.0.1:$WS_PORT&nomodels"
+  if [ "$USE_FIXTURE" = 1 ]; then
+    if node tools/cdp_smoke.mjs "$BROWSER" 2>&1 | tail -8; then
+      ok "cdp_smoke.mjs 全绿（内置 fixtures）"
+    else
+      bad "cdp_smoke.mjs 有失败（内置 fixtures）"
+    fi
   else
-    bad "cdp_test.mjs 有失败"
+    if node tools/cdp_test.mjs "$BROWSER" 2>&1 | tail -8; then
+      ok "cdp_test.mjs 全绿"
+    else
+      bad "cdp_test.mjs 有失败"
+    fi
   fi
   kill "$MOCK" "$WS" 2>/dev/null || true
   free_port 8899; free_port "$WS_PORT"
-  fi
 else
   say "跳过（要跑就加 --with-browser）"
 fi

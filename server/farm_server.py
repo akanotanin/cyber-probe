@@ -33,6 +33,7 @@
     事件 ev 里的 {e:'react', t, k:'fight'|'flee', fn} 就是这次判定，客户端拿它播尘土/羽毛。
 """
 import argparse, asyncio, base64, hashlib, ipaddress, json, math, os, random, re, signal, struct, sys, time
+from urllib.parse import urlsplit
 
 GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
@@ -1163,6 +1164,59 @@ def _is_cf_edge(ip):
     return any(a in n for n in _CF_NETS)
 
 
+def _host_port(value, default_port):
+    """Host 头 → (host, port)。支持 IPv6 方括号；端口缺省用 default_port。"""
+    h = str(value or '').strip().lower()
+    if not h:
+        return '', default_port
+    if h.startswith('['):
+        end = h.find(']')
+        if end < 0:
+            return '', default_port
+        host = h[1:end]
+        rest = h[end + 1:]
+        port = rest[1:] if rest.startswith(':') else ''
+    elif h.count(':') == 1:
+        host, port = h.split(':', 1)
+    else:
+        host, port = h, ''
+    return host, int(port) if port.isdigit() else default_port
+
+
+def _is_loopback_host(host):
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host in ('localhost',)
+
+
+def origin_allowed(origin, host_header):
+    """浏览器 WS 的 Origin 必须与 Host 同源；没有 Origin 的非浏览器客户端放行。
+
+    ⚠ 本机开发用 `?ws=ws://127.0.0.1:28910` 时，页面端口与游戏服端口不同，
+      严格同源会打断它；所以两边都是回环地址时允许端口不同（2026-11-30 复审）。
+    """
+    if not origin:
+        return True
+    try:
+        o = urlsplit(origin)
+    except ValueError:
+        return False
+    if o.scheme not in ('http', 'https') or o.username or o.password:
+        return False
+    oh = (o.hostname or '').strip().lower()
+    if not oh:
+        return False
+    default_port = 443 if o.scheme == 'https' else 80
+    op = o.port or default_port
+    hh, hp = _host_port(host_header, default_port)
+    if not hh:
+        return False
+    if oh == hh:
+        return op == hp or (_is_loopback_host(oh) and _is_loopback_host(hh))
+    return False
+
+
 def client_ip(headers, writer):
     """访客 IP：优先代理覆盖的 x-real-ip；若对端是 CF 边缘，改用真实 CF-Connecting-IP。
 
@@ -1253,6 +1307,11 @@ async def read_handshake(reader, writer):
     key = headers.get('sec-websocket-key')
     if not key or 'websocket' not in headers.get('upgrade', '').lower():
         fail(400, 'Bad Request')
+        await _drain(writer)
+        return None
+    # 同源校验：浏览器会带 Origin；不匹配的直接 403（非浏览器客户端可不带）。
+    if not origin_allowed(headers.get('origin'), headers.get('host')):
+        fail(403, 'Forbidden')
         await _drain(writer)
         return None
     return headers

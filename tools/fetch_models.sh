@@ -11,6 +11,11 @@
 #   bash tools/fetch_models.sh /path/to/dir   # 指定目录（安装器用它往 webroot 里灌）
 #   FORCE=1 bash tools/fetch_models.sh        # 重新下载
 #   bash tools/fetch_models.sh --check        # 只检查不下载（退出码 0=齐了）
+#   MODEL_HASHES=tools/models.sha256 bash tools/fetch_models.sh
+#                                             # 按清单校验（有清单时默认就会校验）
+#   REQUIRE_MODEL_HASHES=1 ...                # 清单缺失直接失败（发布/高安全环境用）
+#
+# 哈希清单格式与 sha256sum 一致：`<sha256>  <id>.mjs`。生成：bash tools/gen_model_hashes.sh
 #
 # 落盘用 .js 而不是 .mjs：不少服务器（nginx 默认 mime.types、部分 CDN）没有 .mjs 的 MIME 映射，
 # 会按 application/octet-stream 返回，配合 nosniff 浏览器直接拒绝把模块执行掉 —— 整站就只剩自建道具。
@@ -19,6 +24,21 @@
 
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+HASHES="${MODEL_HASHES:-$ROOT/tools/models.sha256}"
+REQUIRE_HASHES="${REQUIRE_MODEL_HASHES:-0}"
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}';
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}';
+  else return 1; fi
+}
+hash_ok() {   # hash_ok <file> <id>：没有清单时视为通过（兼容旧部署）
+  local file="$1" mid="$2" want got
+  [ -f "$HASHES" ] || return 0
+  want="$(awk -v n="$mid.mjs" '{ sub(/\r$/, ""); if ($2==n || $2=="*"n) {print $1; exit} }' "$HASHES")"
+  [ -n "$want" ] || return 1
+  got="$(sha256_of "$file")" || return 1
+  [ "$want" = "$got" ]
+}
 # 模型源地址不写死在代码里：用环境变量 MODEL_CDN，或本机文件 tools/.model-cdn（不进库）。
 # 没配置就跳过（站点会退回自建道具），不会把安装搞失败。
 CDN="${MODEL_CDN:-}"
@@ -37,10 +57,21 @@ DEST="$ROOT/vendor/models"
 for a in "$@"; do
   case "$a" in
     --check) CHECK_ONLY=1 ;;
+    --require-hashes) REQUIRE_HASHES=1 ;;
+    --hashes=*) HASHES="${a#--hashes=}" ;;
     -*) echo "未知参数：$a" >&2; exit 2 ;;
     *) DEST="$a" ;;
   esac
 done
+if [ "$REQUIRE_HASHES" = 1 ] && [ ! -f "$HASHES" ]; then
+  echo "✗ 要求模型哈希校验，但找不到清单：$HASHES" >&2
+  exit 1
+fi
+if [ -f "$HASHES" ]; then
+  echo "· 模型哈希清单：$HASHES" >&2
+else
+  echo "· 未配置模型哈希清单（$HASHES）→ 只做 createAsset 检查" >&2
+fi
 
 # id 清单只认两处：js/model-ids.js（道具）与 js/dog.js（看门狗）。
 # 安装包里的目录布局是 <包>/site/js/...，仓库里是 <仓>/js/...，两个都认。
@@ -64,11 +95,19 @@ cd "$DEST" || { echo "✗ 进不了 $DEST" >&2; exit 1; }
 for id in $ids; do
   f="$id.js"
   if [ "$FORCE" != "1" ] && [ -s "$f" ] && grep -q 'createAsset' "$f" 2>/dev/null; then
-    skip=$((skip+1)); ok=$((ok+1)); continue
+    if [ -f "$HASHES" ] && ! hash_ok "$f" "$id"; then
+      rm -f "$f"          # 旧文件与清单不符：删掉重下，别把可疑文件留在站点里
+    else
+      skip=$((skip+1)); ok=$((ok+1)); continue
+    fi
   fi
   [ "$CHECK_ONLY" = "1" ] && { fail=$((fail+1)); failed="$failed $id"; continue; }
   if curl -fsS --max-time 40 --retry 2 -A 'cyber-probe/1.x (self-hosted farm)' -o "$f.part" "$CDN$id.mjs" 2>/dev/null \
      && [ -s "$f.part" ] && grep -q 'createAsset' "$f.part"; then
+    if [ -f "$HASHES" ] && ! hash_ok "$f.part" "$id"; then
+      echo "  ✗ $id 哈希与清单不符（$HASHES）" >&2
+      rm -f "$f.part"; fail=$((fail+1)); failed="$failed $id"; continue
+    fi
     mv "$f.part" "$f"; ok=$((ok+1))
   else
     rm -f "$f.part"; fail=$((fail+1)); failed="$failed $id"

@@ -7,8 +7,9 @@ ROOT = os.environ.get('MOCK_ROOT') or os.path.dirname(os.path.dirname(os.path.ab
 #   MOCK_UPSTREAM=https://hub.example.com python mock/serve.py 8899
 #   MOCK_ROOT=shots/remote-site MOCK_UPSTREAM=http://127.0.0.1:28081 python mock/serve.py 8899（测别处的实例）
 UPSTREAM = os.environ.get('MOCK_UPSTREAM')
-if not UPSTREAM:
-    print('✗ 请用环境变量给出 hub 地址，例如：MOCK_UPSTREAM=https://hub.example.com python mock/serve.py 8899', file=sys.stderr)
+MOCK_API = bool(os.environ.get('MOCK_API'))
+if not UPSTREAM and not MOCK_API:
+    print('✗ 请用环境变量给出 hub 地址（MOCK_UPSTREAM=https://...）或 MOCK_API=1 使用内置 fixtures', file=sys.stderr)
     sys.exit(2)
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8899
 MOCK_DIR = os.path.join(ROOT, 'mock')
@@ -22,7 +23,17 @@ class H(http.server.SimpleHTTPRequestHandler):
         pass
 
     def _proxy(self):
-        url = UPSTREAM + self.path[len('/chicken'):]
+        if MOCK_API:
+            fn = os.path.join(MOCK_DIR, self.path[len('/chicken/api/'):].split('?', 1)[0].replace('/', '_') + '.json')
+            if os.path.exists(fn):
+                body = open(fn, 'rb').read()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+        url = (UPSTREAM or '') + self.path[len('/chicken'):]
         if os.environ.get('MOCK_API'):
             fn = os.path.join(MOCK_DIR, url.split('/api/')[-1].replace('/', '_').split('?')[0] + '.json')
             if os.path.exists(fn):
@@ -53,6 +64,14 @@ class H(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith('/chicken/api/'):
             return self._proxy()
+        if os.environ.get('MOCK_API') and self.path.split('?', 1)[0] == '/chicken/js/config.js':
+            body = open(os.path.join(MOCK_DIR, 'config.js'), 'rb').read()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/javascript; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == '/' or self.path == '/chicken':
             self.path = '/index.html'
         elif self.path.startswith('/chicken/'):
