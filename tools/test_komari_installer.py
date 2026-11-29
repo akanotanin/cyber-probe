@@ -68,28 +68,7 @@ printf 'KIND=%s|PORT=%s|URL=%s|DB=%s\\n' "$HUB_KIND" "$HUB_PORT" "$KOMARI_URL" "
 [ -n "$NEZHA_URL" ] && printf 'NZURL=%s\\n' "$NEZHA_URL"
 exit 0
 '''
-    env = dict(os.environ)
-    # Git Bash 的 PATH 用 ':' 分隔、/c/... 形式；Windows 原生 PATH 是 ';' + C:\...
-    # 直接混用会让假 docker 找不到（Linux 不受影响）。
-    def _posix(p):
-        if os.name != 'nt':
-            return str(p)
-        try:
-            return subprocess.check_output(['cygpath', '-u', str(p)], text=True).strip()
-        except Exception:
-            return str(p)
-
-    def _posix_path(p):
-        if os.name != 'nt':
-            return str(p)
-        try:
-            return subprocess.check_output(['cygpath', '-p', '-u', str(p)], text=True).strip()
-        except Exception:
-            return str(p)
-
-    env['PATH'] = _posix(bin_dir) + ':' + path + ':' + _posix_path(env.get('PATH', ''))
-    env['HOME'] = str(tmp)
-    env.setdefault('CP_BASH', BASH)
+    env = {'PATH': path, 'HOME': str(tmp)}
     # 临时文件而不是管道：部分 Windows 沙箱会拒绝 CreatePipe（WinError 5）；Linux 行为不变。
     fd_o, po = tempfile.mkstemp(prefix='cp-inst-', suffix='.out')
     fd_e, pe = tempfile.mkstemp(prefix='cp-inst-', suffix='.err')
