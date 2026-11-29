@@ -1,20 +1,42 @@
-![预览](preview.jpg)
+<div align="center">
 
-# cyber-probe
+# 🐔 cyber-probe
 
-把 Monitor hub / [Komari](https://www.komari.wiki/) / [哪吒监控（Nezha）](https://nezha.wiki/) 的实时监控数据做成一座可玩的 3D 小鸡农场：每台机器一只探针鸡，每个 ping 任务／服务监控一只网站鸡。
+**把探针面板的实时数据，做成一座可玩的 3D 小鸡农场。**
 
-## 玩法
+每台服务器一只探针鸡，每个 ping 任务／服务监控一只网站鸡。  
+你可以只看数据，也可以走进农场，啄两口。
 
-- **探针鸡**：国旗、CPU／内存双环、网速、磁盘、负载、在线时长、机型。
-- **网站鸡**：平均延迟、最好／最差节点、丢包；哪吒模式显示「近 15 分钟探测 N 次」。
-- **暴躁鸡**：CPU／内存超阈值或网络最差的那台会主动啄人；大白鹅有领地意识，可被反杀。
-- **多人同场**：服务端裁定战斗，客户端算移动；有啄倒榜、在线统计、手机摇杆。
-- **面板入口**：按 <kbd>Tab</kbd> 打开探针列表，点鸡或卡片看详情；⚙ 进后台（站点没有后台时自动隐藏）。
+[![Release](https://img.shields.io/github/v/release/akanotanin/cyber-probe?style=flat-square&color=7ec850)](https://github.com/akanotanin/cyber-probe/releases/latest)
+[![CI](https://github.com/akanotanin/cyber-probe/actions/workflows/ci.yml/badge.svg)](https://github.com/akanotanin/cyber-probe/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-7ec850?style=flat-square)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.9%2B-7ec850?style=flat-square)](#环境要求)
 
-## 安装
+[快速开始](#快速开始) · [玩法](#玩法) · [配置](#配置) · [隐私](#数据与隐私) · [更新日志](https://github.com/akanotanin/cyber-probe/releases)
 
-前提：Linux + systemd + `python3` 3.9+，已运行 Monitor hub、Komari 或哪吒，并有 nginx/Caddy 反代。
+</div>
+
+<p align="center">
+  <img src="preview.jpg" alt="cyber-probe 3D 小鸡农场预览" width="860">
+</p>
+
+## 它是什么
+
+cyber-probe 是一个 **自托管的 3D 探针主题**：它不生产监控数据，而是把现有的
+**Monitor hub / Komari / 哪吒监控** 数据，变成一座能走进去的小鸡农场。
+
+- **探针鸡** = 一台服务器：国旗、CPU／内存双环、网速、磁盘、负载、在线时长。
+- **网站鸡** = 一个 ping 任务或服务监控：平均延迟、最好／最差节点、丢包。
+- **暴躁鸡** = CPU／内存超阈值或网络最差的机器，会主动啄人；大白鹅有领地意识。
+- **多人同场** = 服务端裁定战斗，客户端算移动；有啄倒榜、在线统计、手机摇杆。
+
+安装器会自动识别后端与反代，生成配置、部署静态站和联机服、补 WebSocket 反代并探活。
+改过监控任务后，重跑一次 `install` 就能刷新名单。
+
+## 快速开始
+
+**环境要求**：Linux + systemd + `python3` 3.9+，已运行 Monitor hub、Komari 或哪吒，
+并且有 nginx / Caddy 反代。
 
 ```bash
 curl -fsSLO https://github.com/akanotanin/cyber-probe/releases/latest/download/cyber-probe.run
@@ -23,79 +45,114 @@ sha256sum -c cyber-probe.run.sha256
 sudo bash cyber-probe.run install
 ```
 
-`update` 也会先下载并校验 `cyber-probe.run.sha256`，校验不过不会执行包。
+不带参数运行会进入向导，只问挂载位置、联机服端口和玩法参数。  
+批量部署或 CI 用 `sudo bash cyber-probe.run install --yes`（全部使用默认值／上次设置）。
 
-向导只问挂载位置、联机服端口、玩法参数。脚本会自动识别后端与端口、生成 `js/config.js`、部署静态站与联机服、补 nginx/Caddy 反代并探活；改过监控任务后重跑 `install` 即可刷新名单。
+> `update` 也会先校验 `cyber-probe.run.sha256`，校验不过不会执行下载的包。
 
-### 后端
+## 支持的监控后端
 
-- **Monitor hub**：只读 SQLite 与同源 `/api/*`。
-- **Komari**：走公开 API（`/api/nodes`、`/api/clients`、`/api/records/*`）；站点需关闭「私有站点」。自动认 `komari.service`／容器／`25774`，认不到时用 `--source komari --hub-port 25774`，可选 `--komari-url`。
-- **哪吒**：走游客 API（`/api/v1/ws/server`、`/api/v1/service`、历史/指标）。需关闭「强制认证」、服务器不对游客隐藏。自动认单元／容器／`8008`，认不到时用 `--source nezha --hub-port 8008`，可选 `--nezha-url`。网站鸡是服务监控；资源历史需 TSDB；游客只能看 1 天。
-- `--source auto`（默认）优先沿用已安装 `config.js` 的来源；切换请显式 `--source`，或给出 `--hub-port`。
+| 后端 | 读取方式 | 安装器识别 |
+| --- | --- | --- |
+| **Monitor hub** | 只读 SQLite 与同源 `/api/*` | 自动找单元／数据库 |
+| **[Komari](https://www.komari.wiki/)** | 公开 API：`/api/nodes`、`/api/clients`、`/api/records/*` | 自动认 `komari.service`／容器／`25774` |
+| **[哪吒监控](https://nezha.wiki/)** | 游客 API：`/api/v1/ws/server`、`/api/v1/service`、历史／指标 | 自动认单元／容器／`8008` |
 
-## 参数
+Komari 需是公开站点；哪吒需关闭「强制认证」，服务器不能对游客隐藏。
+认不到时显式指定，例如：
 
 ```bash
-sudo bash cyber-probe.run config
-sudo bash cyber-probe.run config --geese 3 --show-web 0 --hot-max 2
+sudo bash cyber-probe.run install --source komari --hub-port 25774
+sudo bash cyber-probe.run install --source nezha  --hub-port 8008
 ```
 
-| 参数 | 含义 | 默认 |
+## 玩法
+
+| 操作 | 效果 |
+| --- | --- |
+| `W A S D` / 方向键 | 移动 |
+| `Shift` | 疾跑 |
+| `空格` | 跳 |
+| 鼠标左键 | 啄 |
+| 鼠标右键 | 扇翅（伤害低、带击退） |
+| `Tab` | 打开／关闭探针列表 |
+| `L` / `M` | 切换光照／静音 |
+| `Esc` | 释放鼠标 |
+
+手机端有虚拟摇杆和啄／跳／跑按钮。点任意一只鸡、或按 `Tab` 点卡片，都能看它的详情；
+站点有后台时，面板里的 ⚙ 会指向 `/admin`。
+
+## 配置
+
+设置存 `/etc/cyber-probe/farm.conf`；重装、`config`、`update` 都会读它。
+
+| 参数 | 说明 | 默认 |
 | --- | --- | --- |
-| `--geese N` / `--dogs N` | 大白鹅 / 看门狗数量 | 2 / 1 |
-| `--show-web 0\|1` | 是否出现网站鸡 | 1 |
-| `--hot-cpu N` / `--hot-mem N` | 暴躁鸡阈值（%） | 55 / 85 |
-| `--hot-max N` | 最多暴躁鸡数（0 = 不限） | 0 |
+| `--geese N` / `--dogs N` | 大白鹅／看门狗数量 | `2` / `1` |
+| `--show-web 0\|1` | 是否出现网站鸡 | `1` |
+| `--hot-cpu N` / `--hot-mem N` | 暴躁鸡阈值（%） | `55` / `85` |
+| `--hot-max N` | 最多暴躁鸡数（`0` = 不限） | `0` |
 | `--path /farm/` | 挂载路径 | `/chicken/` |
-| `--mount path\|domain` | 子路径或独立域名 | path |
-| `--source monitor\|komari\|nezha` | 强制数据源 | auto |
+| `--mount path\|domain` | 子路径，或独立域名 | `path` |
+| `--source monitor\|komari\|nezha` | 强制数据源 | `auto` |
 | `--komari-url` / `--nezha-url` | API 根地址 | `http://127.0.0.1:<hub-port>` |
-| `--no-geo` | 不查国旗接口（离线/隐私环境） | 关 |
-| `--allow-remote-models` | 本地模型缺失时允许浏览器从模型源加载（第三方 JS 会进入同源页面） | 关 |
+| `--no-geo` | 不查国旗接口（离线／隐私环境） | 关 |
+| `--allow-remote-models` | 本地缺模型时允许从模型源加载 | 关 |
 
-启用 `--allow-remote-models` 时，还要把模型源域名加入反代模板的 CSP `script-src`（默认 CSP 只允许本站脚本，会拦下远端模块）。
+完整参数见 `sudo bash cyber-probe.run --help`。  
+启用 `--allow-remote-models` 时，还要把模型源域名加入反代模板的 CSP `script-src`（默认 CSP 只允许本站脚本）。
 
-设置存 `/etc/cyber-probe/farm.conf`；重装、`config`、`update` 都读它。
-
-## 命令
+## 常用命令
 
 | 命令 | 作用 |
 | --- | --- |
 | `status` | 单元／端口／站点／API／WS 探活 |
 | `config` | 改玩法参数并重启 |
-| `update` | 拉最新包，用现有设置重装 |
+| `update` | 下载最新发布包（先校验 sha256）并升级 |
 | `selftest` | 兼容性自测 |
-| `restart` / `logs [n]` / `test` / `uninstall` | 重启 / 日志 / 服务端自测 / 卸载 |
-
-全部命令：`sudo bash cyber-probe.run <命令>`；`--dry-run` 只看设置，完整参数见 `--help`。
+| `restart` / `logs [n]` / `test` | 重启 / 看日志 / 跑服务端自测 |
+| `uninstall` | 停服、删单元、备份静态站、摘反代块 |
 
 ## 数据与隐私
 
-- **只读**：Monitor 只读 SQLite/API；Komari、哪吒只读公开 API。
-- **`js/config.js` 只有**任务名、间隔、国旗码；不导出主机名/IP、节点 UUID、`target` 字段。**任务名本身会公开**——如果任务名就是目标域名/URL，它同样会出现在这个文件里，请用中性名称。
-- 国旗码在 monitor 模式下由目标 IP 查得（只发公网地址，内网/环回地址不会被发给第三方；可用 `--no-geo` 完全关闭）。
-- **实时数据**：Komari `/chicken/api/clients`、哪吒 `/chicken/api/v1/ws/server`；安装器自动补 WebSocket 反代。
-- **自托管**：模型/国旗默认只从本站 `vendor/` 加载；只有显式 `--allow-remote-models` 时才允许在本地缺模型时访问模型源。模型下载可用 `tools/models.sha256` 校验（`bash tools/gen_model_hashes.sh` 生成），拒绝与清单不符的文件。联机服只监听回环；NPC 白名单只允许真实节点/任务 id。
+- **只读**：Monitor 只读 SQLite／API；Komari、哪吒只读公开 API。
+- **`js/config.js` 不含**主机名、IP、节点 UUID、`target` 字段。
+- **任务名会公开**：如果任务名就是目标域名／URL，它同样会出现在 `config.js` 里，请用中性名称。
+- **国旗查询只发公网 IP**：内网／环回／共享地址不会被发给第三方；`--no-geo` 可完全关闭。
+- **自托管**：模型／国旗默认只从本站 `vendor/` 加载；只有显式 `--allow-remote-models` 才允许访问模型源。
+  模型可用 `tools/models.sha256` 校验（`bash tools/gen_model_hashes.sh` 生成）。
+- **同源防护**：反代模板带 CSP、`nosniff`、`Referrer-Policy`、`X-Frame-Options`；联机服只监听回环，
+  校验 WebSocket Origin，并按 IP 限制并发和新建连接速率。
 
 ## 本地开发
 
 ```bash
 python3 tools/gen_config.py --stub --out js/config.js
 python3 tools/gen_config.py --komari http://127.0.0.1:25774 --out js/config.js
-python3 tools/gen_config.py --nezha http://127.0.0.1:8008 --out js/config.js
-MOCK_UPSTREAM=https://hub.example.com python mock/serve.py 8899
-MOCK_API=1 python mock/serve.py 8899          # 内置 fixtures，不需要真 hub
-python mock/komari.py 8898
-python mock/nezha.py 8896
-python server/farm_server.py --port 28910
-bash tools/ci.sh
-bash tools/ci.sh --with-browser               # 没有 MOCK_UPSTREAM 时用 fixtures 跑冒烟
-bash tools/gen_model_hashes.sh                # 生成/更新模型哈希清单（可选）
+python3 tools/gen_config.py --nezha  http://127.0.0.1:8008  --out js/config.js
+
+MOCK_API=1 python3 mock/serve.py 8899        # 内置 fixtures，不需要真 hub
+python3 mock/komari.py 8898                  # 或：Komari mock
+python3 mock/nezha.py 8896                   # 或：哪吒 mock
+python3 server/farm_server.py --port 28910
+
+bash tools/ci.sh                     # 全量自检
+bash tools/ci.sh --with-browser      # 没有 MOCK_UPSTREAM 时用 fixtures 跑浏览器冒烟
 ```
 
-联机调试：`http://127.0.0.1:8899/chicken/?ws=ws://127.0.0.1:28910/ws`；哪吒 mock 直接 `python mock/nezha.py 8896`，打开 `http://127.0.0.1:8896/chicken/?debug&nomodels`。`?debug` 会把状态挂到 `window.__farm`。
+联机调试：`http://127.0.0.1:8899/chicken/?debug&nomodels&ws=ws://127.0.0.1:28910`。  
+`?debug` 会把状态挂到 `window.__farm`。
+
+## 目录结构
+
+```text
+js/        前端：3D 场景、数据层、HUD、小鸡／鹅／狗
+server/    联机服（Python asyncio）与协议自测
+tools/     安装器、配置生成、反代补丁、测试门禁
+mock/      本地 fixtures 与 Komari／哪吒 mock
+vendor/    three.js 与按需下载的模型／国旗（不进库）
+```
 
 ## 许可
 
-[MIT](LICENSE)。`vendor/` 内是 three.js（MIT）。
+[MIT](LICENSE)。`vendor/` 内是 three.js（MIT）；模型本体许可不允许再分发，由安装时按需下载。
