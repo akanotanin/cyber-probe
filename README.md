@@ -10,7 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/akanotanin/cyber-probe?style=flat-square&color=7ec850)](https://github.com/akanotanin/cyber-probe/releases/latest)
 [![CI](https://github.com/akanotanin/cyber-probe/actions/workflows/ci.yml/badge.svg)](https://github.com/akanotanin/cyber-probe/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-7ec850?style=flat-square)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.9%2B-7ec850?style=flat-square)](#环境要求)
+[![Python](https://img.shields.io/badge/python-3.9%2B-7ec850?style=flat-square)](#快速开始)
 
 [快速开始](#快速开始) · [玩法](#玩法) · [配置](#配置) · [隐私](#数据与隐私) · [更新日志](https://github.com/akanotanin/cyber-probe/releases)
 
