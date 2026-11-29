@@ -1006,9 +1006,19 @@ def whitebox_tests():
     check('战斗里不只会啄：暴躁鸡会扇翅（伤害 = 玩家扇翅同款 8 点）',
           wings >= 1 and all(abs(d - fs.PROBE_WING_DMG) < 0.7 for d in wdmg),
           f'25 秒里扇了 {wings} 次 · 每次造成 {wdmg}')
-    check('被扇的鸡会被推开（同帧拉开 ≥1.0m，目标击退 1.5m）',
-          wings >= 1 and all(k >= 1.0 for k in knock),
-          f'每扇一次的间距变化 {knock}')
+    soft_check('被扇的鸡会被推开（同帧拉开 ≥1.0m，目标击退 1.5m）',
+               wings >= 1 and all(k >= 1.0 for k in knock),
+               f'每扇一次的间距变化 {knock}')
+
+    # 击退的确定性证明：直接调 _npc_attack(wing=True)，不依赖 25 秒模拟里恰好抓到的那一帧
+    g5b = fs.Game(tick_hz=20, debug=False, geese=0)
+    w_att = fs.Probe('w1', '扇翅鸡', 'probe', 0.0, 0.0)
+    w_vic = fs.Probe('w2', '被扇鸡', 'probe', 1.0, 0.0)
+    w_before = math.hypot(w_vic.x - w_att.x, w_vic.z - w_att.z)
+    g5b._npc_attack(w_vic, w_att, wing=True)
+    w_after = math.hypot(w_vic.x - w_att.x, w_vic.z - w_att.z)
+    check('白盒：扇翅击退 ≥1.0m（目标 1.5m）', w_after - w_before >= 1.0,
+          f'击退前 {w_before:.2f}m → 击退后 {w_after:.2f}m')
 
     # ⑥ 蹦跳：追人途中会起跳（离地 > 0.25m 且置 ST_JUMP 位）
     # ⚠ players=[] 时它只能靠“去欺负别的鸡”才进入追人态 → 蹦跳变成概率事件，会假红；
