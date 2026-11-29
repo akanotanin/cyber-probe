@@ -22,6 +22,17 @@ import shutil
 import subprocess
 import sys
 
+# 中文 Windows 的控制台是 GBK：脚本会 print 远端/子进程的 UTF-8 输出，
+# 不兜底会 UnicodeEncodeError（2026-11-30 复审）。errors='replace' 只影响打印，不改文件。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors='replace')
+    except Exception:
+        pass
+# 子进程的 stdout 编码跟随区域设置，必须显式让它走 UTF-8 ——
+# 否则「UTF-8 打开的输出文件」里实际是 GBK 字节，父进程按 UTF-8 读会得到 U+FFFD。
+_UTF8_ENV = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+
 ARGS = list(sys.argv[1:])
 LOCAL = '--local' in ARGS
 REMOVE = '--remove' in ARGS
@@ -193,6 +204,12 @@ __API_CLIENTS__
         alias __WEBROOT__/;
         index index.html;
         add_header Cache-Control "no-cache" always;      # 站点很小，改了立刻可见
+        # 安全响应头：农场与监控后台同源，XSS 的影响会被放大。CSP 先只允许本站脚本
+        # （importmap 与内联样式暂时需要 unsafe-inline；外部模型/脚本会被 script-src 拦下）。
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
     }
 """
 
@@ -778,9 +795,15 @@ _out, _i, _dropped = [], 0, 0
 while _i < len(_lines):
     _ln = _lines[_i]
     if _ln.lstrip().startswith('#') and 'cyber-probe' in _ln:
+        # 注释段与 location 之间可能夹着历史版本留下的空行；把「注释/空行」都视为
+        # 一段孤立注释的延续，直到遇到真正的 location。
         _j = _i
-        while _j < len(_lines) and _lines[_j].lstrip().startswith('#'):
-            _j += 1
+        while _j < len(_lines):
+            _s = _lines[_j].strip()
+            if _s == '' or _s.startswith('#'):
+                _j += 1
+                continue
+            break
         # 只有当这一段的**第一行**是我们那几种固定注释，且后面紧跟 location 时才算我们的
         _first = _ln.lstrip().lower()
         _is_ours = any(_first.startswith(_c) for _c in _OURS_CMT)
@@ -841,7 +864,7 @@ def run_py(script_text, extra):
             with open(opath, 'w', encoding='utf-8', newline='') as fo, \
                  open(epath, 'w', encoding='utf-8', newline='') as fe:
                 r = subprocess.run([sys.executable or 'python3', spath] + extra,
-                                   stdout=fo, stderr=fe)
+                                   stdout=fo, stderr=fe, env=_UTF8_ENV)
             out = open(opath, encoding='utf-8', errors='replace').read()
             err = open(epath, encoding='utf-8', errors='replace').read()
         finally:

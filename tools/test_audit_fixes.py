@@ -57,6 +57,8 @@ out = tab.read_text(encoding='utf-8')
 check('tab 缩进：补丁成功', r.returncode == 0, r.stdout + r.stderr)
 check('tab 缩进：三块都在', ('location ^~ /farm/api/' in out and 'location = /farm/ws' in out
                              and 'alias /srv/site/' in out))
+check('tab 缩进：静态块带 CSP / nosniff',
+      'Content-Security-Policy' in out and 'X-Content-Type-Options' in out)
 check('tab 缩进：缩进跟随锚点（不是硬编码 4 空格）', '\tlocation = /farm/ws' in out)
 r = ngx_remove(tab)
 check('tab 缩进：卸载零残留', tab.read_text(encoding='utf-8') == tab_src,

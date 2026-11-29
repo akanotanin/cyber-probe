@@ -109,7 +109,7 @@ const mods = new Map();
 function fetchMod(id, timeout = 7000) {
   let p = mods.get(id);
   if (!p) {
-    p = withTimeout(importModel(id), timeout);   // 本地优先，缺了自动回落远端
+    p = withTimeout(importModel(id), timeout);   // 本地优先；仅显式允许时才回落远端
     p.catch(() => mods.delete(id));      // 失败了下次还能重试
     mods.set(id, p);
   }

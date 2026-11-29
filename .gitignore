@@ -3,7 +3,9 @@ mock/serve.log
 
 # —— 生成物：不进版本库 ——
 # js/config.js 由 tools/gen_config.py 现算（每次部署都会重新生成，进库只会刷噪音），
-# tools/flag_cache.json 的键就是探测目标的域名（隐私约定：域名不落盘）。
+# tools/flag_cache.json 的键是探测目标的 **IP**（缓存只存 IP→国家码，不存域名；
+# 但 IP 本身也是敏感信息：安装器会把它放在 /opt/cyber-probe 并 chmod 600）。
+# 隐私约定：config.js 不导出 target；任务名会公开，别把目标域名写进任务名。
 # ⚠ 新克隆的仓库必须先跑一次 `python tools/gen_config.py` 才有 js/config.js，
 #   否则页面会卡在"正在读探针数据…"（deploy.sh / pack_run.sh 都会自动重跑，ci.sh 会提示）。
 js/config.js

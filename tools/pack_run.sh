@@ -7,6 +7,8 @@
 #   保证 install 之前站点也能起。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# 中文 Windows 下 Python 子进程默认 GBK；统一成 UTF-8，打包日志不再乱码。
+export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
 # 站长的 tools/common.sh 不进公开库（机器别名/域名/PY 之类的本地设定）→ 必须给兜底，
 # 否则 clone / CI / 第三方跑这一行就 "No such file or directory"，发布包不可复现。
 if [ -f tools/common.sh ]; then
@@ -18,7 +20,26 @@ else
   die() { printf '✗ %s\n' "$*" >&2; exit 1; }
 fi
 
-say "== 1/4 准备载荷 =="
+SKIP_TESTS=0
+for a in "$@"; do
+  case "$a" in
+    --skip-tests) SKIP_TESTS=1 ;;
+    -h|--help) say "用法: bash tools/pack_run.sh [--skip-tests]"; exit 0 ;;
+    *) die "未知参数：$a（只支持 --skip-tests）" ;;
+  esac
+done
+
+say "== 0/5 门禁 =="
+if [ "$SKIP_TESTS" = 1 ]; then
+  say "  ⚠ 已跳过 tools/ci.sh --fast（--skip-tests）"
+else
+  [ -f js/config.js ] || "$PY" tools/gen_config.py --stub --out js/config.js
+  if ! PY="$PY" bash tools/ci.sh --fast; then
+    die "门禁失败：先修红灯再打包（确认只是打包环境问题可加 --skip-tests）"
+  fi
+fi
+
+say "== 1/5 准备载荷 =="
 rm -rf build/pack
 mkdir -p build/pack/site build/pack/server build/pack/tools build/pack/systemd
 cp index.html style.css favicon.svg favicon-32.png apple-touch-icon.png build/pack/site/
@@ -39,11 +60,11 @@ say "  站点 $(find build/pack/site -type f | wc -l) 个文件；config.js 是�
 VERSION="$(date +%Y%m%d%H%M)-$(git rev-parse --short HEAD 2>/dev/null || echo nogit)"
 printf '%s\n' "$VERSION" > build/pack/VERSION
 
-say "== 2/4 打 tar 载荷 =="
+say "== 2/5 打 tar 载荷 =="
 ( cd build/pack && find . -type f | sort | tar czf ../payload.tgz -T - )
 du -h build/payload.tgz | sed 's/^/  /'
 
-say "== 3/4 拼出单文件包 =="
+say "== 3/5 拼出单文件包 =="
 STAMP="$(date +%Y%m%d-%H%M%S)"    # 带秒：同一分钟连打两次不会静默覆盖（发布资产同名但内容不同最容易看错）
 mkdir -p dist
 OUT="dist/cyber-probe-$STAMP.run"
@@ -53,7 +74,7 @@ chmod +x "$OUT"
 cp -f "$OUT" dist/cyber-probe.run
 chmod +x dist/cyber-probe.run
 
-say "== 4/4 自检 =="
+say "== 4/5 自检 =="
 # 头里必须有项目名（对外发布口径：这个项目叫 cyber-probe）
 if ! grep -q 'cyber-probe' tools/run_header.sh; then
   die "run_header.sh 里没有项目名（对外口径：cyber-probe）"
@@ -68,4 +89,16 @@ if ! bash "$OUT" selftest >/tmp/cyber-probe-pack-selftest.log 2>&1; then
 fi
 bash "$OUT" --help | head -3 | sed 's/^/  /'
 say "  产出 $OUT（$(du -h "$OUT" | cut -f1)）  版本 $VERSION"
+
+say "== 5/5 生成 sha256 =="
+# 发布资产必须带校验和：README/do_update 会在执行前校验。
+# 稳定名 cyber-probe.run 是 releases/latest 用的，时间戳名也一并留一份。
+if command -v sha256sum >/dev/null 2>&1; then
+  ( cd dist && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256" && sha256sum cyber-probe.run > cyber-probe.run.sha256 )
+elif command -v shasum >/dev/null 2>&1; then
+  ( cd dist && shasum -a 256 "$(basename "$OUT")" > "$(basename "$OUT").sha256" && shasum -a 256 cyber-probe.run > cyber-probe.run.sha256 )
+else
+  die "找不到 sha256sum/shasum，无法生成校验和"
+fi
+say "  dist/cyber-probe.run.sha256"
 say "  在服务器上: sudo bash $OUT install --yes"

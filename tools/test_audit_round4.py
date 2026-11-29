@@ -261,7 +261,7 @@ _unit_body = hdr[hdr.index('  local unit\n'):hdr.index("  if grep -q '__APPDIR__
 _unit_snip = _subst_fn + '\nwrite_unit() {\n' + _unit_body
 # 把「写到 /etc」的几处换成 $WORK，其余逻辑（含变量替换）原样跑
 _unit_snip = _unit_snip.replace('utmp="/etc/systemd/system/.$SERVICE.service.tmp.$$"',
-                                'utmp="$WORK/out.service"')
+                                'utmp="$WORK/.out.service.tmp"')
 _unit_snip = _unit_snip.replace('"/etc/systemd/system/$SERVICE.service"', '"$WORK/out.service"')
 write_noeol(unit_test, """#!/usr/bin/env bash
 set -euo pipefail
@@ -288,6 +288,21 @@ check('run_header：APPDIR 含 | 时单元仍完整（不截断、不报 sed 错
 check('run_header：APPDIR 里的占位符被替换干净（& 不被 sed 展开）',
       '__APPDIR__' not in tail_out and '__PYTHON__' not in tail_out and '__WS_PORT__' not in tail_out,
       out)
+
+# ⑦ 2026-11-30 复审：发布/隐私/安装器健壮性的关键判据
+check('run_header：webroot/appdir 拒绝空白与引号',
+      'webroot 不能包含空白或引号' in hdr and 'appdir 不能包含空白或引号' in hdr)
+check('run_header：--path 有字符集/.. 校验',
+      '--path 只接受' in hdr and '--path 不能包含 ..' in hdr)
+check('run_header：update 先校验 sha256 再执行包',
+      'sha256sum -c pkg.sha256' in hdr and '发布包 sha256 校验失败' in hdr)
+check('run_header：重装会备份旧 webroot',
+      '旧站点已备份' in hdr and '.bak-$(date +%Y%m%d-%H%M%S)' in hdr)
+check('run_header：反代清理失败时保留 settings',
+      '设置保留在' in hdr and 'uninstall --settings' in hdr)
+check('run_header：模型远端回退默认关闭且可显式开启',
+      'ALLOW_REMOTE_MODELS=0' in hdr and 'allowRemoteModels: $allow_remote' in hdr
+      and '--allow-remote-models' in hdr)
 
 # ── ⑧ caddy：注释里的不成对花括号 ──────────────────────────────────────────
 d8 = TMP / 'caddy-comment'

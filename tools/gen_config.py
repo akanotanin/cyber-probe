@@ -33,9 +33,11 @@ import argparse
 import base64
 import datetime
 import hashlib
+import ipaddress
 import json
 import os
 import pathlib
+import re
 import socket
 import ssl
 import subprocess
@@ -43,6 +45,14 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+
+# 中文 Windows 控制台是 GBK：站点名/任务名可能含 GBK 编不出的字符，
+# 打印时兜底成 '?'，别让一次导出因为日志编码失败（2026-11-30 复审）。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors='replace')
+    except Exception:
+        pass
 
 HERE = pathlib.Path(__file__).resolve().parent
 DEFAULT_CACHE = HERE / 'flag_cache.json'
@@ -173,14 +183,39 @@ def resolve_host(target):
         return ''
 
 
+def _is_public_ip(ip):
+    """只把公网地址交给第三方国旗接口。
+
+    监控目标经常是内网资产（10.x / 192.168.x / *.internal）。以前不筛就整批发给
+    ip-api.com，等于把内网地址表送给第三方（2026-11-30 复审）。
+    """
+    try:
+        a = ipaddress.ip_address(str(ip))
+    except ValueError:
+        return False
+    # is_global 同时排除私有、环回、链路本地、保留段、共享地址（100.64/10）与文档段。
+    return a.is_global
+
+
+_PUBLIC_NAME = re.compile(
+    r'(?i)(https?://|\b\d{1,3}(?:\.\d{1,3}){3}\b|'
+    r'\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b)')
+
+
+def looks_public_name(name):
+    """任务名是否像 URL/域名/IP —— config.js 会公开导出 name，命中就提醒用户。"""
+    return bool(_PUBLIC_NAME.search(str(name or '')))
+
+
 def geo_countries(ips):
     """批量查国家码（ip-api.com 免费批量接口，无需 key）。只取 countryCode。
 
     ⚠ 批量接口上限 100：一次塞更多会被回一个**错误对象**（不是数组），以前那样
     迭代 dict 的键会抛 AttributeError、被外层 except 吞掉 → 所有国旗静默退化成 🌐。
     这里按 100 分块，某一块失败也只影响那一块（2026-11-03 修）。
+    ⚠ 只发公网地址：内网目标不走第三方（2026-11-30 复审）。
     """
-    ips = sorted({ip for ip in ips if ip})
+    ips = sorted({ip for ip in ips if ip and _is_public_ip(ip)})
     if not ips:
         return {}
     out = {}
@@ -759,6 +794,16 @@ def main():
     probes = {str(r[0]): {'name': r[1], 'interval': r[3] if len(r) > 3 else 60} for r in rows}
     targets = {str(r[0]): (r[2] if len(r) > 2 else '') for r in rows}
 
+    # config.js 是公开文件：任务名会原样导出。很多 hub 的任务名就是目标 URL/域名，
+    # 这时“只导出 name、不导出 target”并不能保护探测目标 —— 装之前明确提醒一次。
+    _leaky_names = [str(p.get('name') or '') for p in probes.values()
+                    if looks_public_name(p.get('name'))]
+    if _leaky_names:
+        print('  ! 任务名里出现域名/URL：config.js 是公开文件，目标会随任务名一起公开。'
+              '建议把任务名改成中性名称（或重跑 gen_config 前改名）。', file=sys.stderr)
+        for _n in _leaky_names[:5]:
+            print(f'    - {_n}', file=sys.stderr)
+
     # ---- 解析 IP + 查国旗（带本地缓存）----
     cache = {}
     cache_path = pathlib.Path(a.cache)
@@ -775,6 +820,11 @@ def main():
             cache.update(geo_countries(need))
             try:
                 write_text_atomic(cache_path, json.dumps(cache, ensure_ascii=False, indent=1, sort_keys=True))
+                # 缓存键是目标 IP：限制为仅 root 可读，别让同机其他用户看到内网/探测目标表
+                try:
+                    os.chmod(cache_path, 0o600)
+                except OSError:
+                    pass
             except Exception as e:
                 print(f'  ! 国旗缓存写不进去（不影响结果）：{e}', file=sys.stderr)
         except Exception as e:

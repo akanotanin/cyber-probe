@@ -17,9 +17,13 @@
 前提：Linux + systemd + `python3` 3.9+，已运行 Monitor hub、Komari 或哪吒，并有 nginx/Caddy 反代。
 
 ```bash
-curl -fsSL https://github.com/akanotanin/cyber-probe/releases/latest/download/cyber-probe.run -o cyber-probe.run
+curl -fsSLO https://github.com/akanotanin/cyber-probe/releases/latest/download/cyber-probe.run
+curl -fsSLO https://github.com/akanotanin/cyber-probe/releases/latest/download/cyber-probe.run.sha256
+sha256sum -c cyber-probe.run.sha256
 sudo bash cyber-probe.run install
 ```
+
+`update` 也会先下载并校验 `cyber-probe.run.sha256`，校验不过不会执行包。
 
 向导只问挂载位置、联机服端口、玩法参数。脚本会自动识别后端与端口、生成 `js/config.js`、部署静态站与联机服、补 nginx/Caddy 反代并探活；改过监控任务后重跑 `install` 即可刷新名单。
 
@@ -47,6 +51,10 @@ sudo bash cyber-probe.run config --geese 3 --show-web 0 --hot-max 2
 | `--mount path\|domain` | 子路径或独立域名 | path |
 | `--source monitor\|komari\|nezha` | 强制数据源 | auto |
 | `--komari-url` / `--nezha-url` | API 根地址 | `http://127.0.0.1:<hub-port>` |
+| `--no-geo` | 不查国旗接口（离线/隐私环境） | 关 |
+| `--allow-remote-models` | 本地模型缺失时允许浏览器从模型源加载（第三方 JS 会进入同源页面） | 关 |
+
+启用 `--allow-remote-models` 时，还要把模型源域名加入反代模板的 CSP `script-src`（默认 CSP 只允许本站脚本，会拦下远端模块）。
 
 设置存 `/etc/cyber-probe/farm.conf`；重装、`config`、`update` 都读它。
 
@@ -65,9 +73,10 @@ sudo bash cyber-probe.run config --geese 3 --show-web 0 --hot-max 2
 ## 数据与隐私
 
 - **只读**：Monitor 只读 SQLite/API；Komari、哪吒只读公开 API。
-- **`js/config.js` 只有**任务名、间隔、国旗码；不导出主机名/IP、节点 UUID、探测目标。
+- **`js/config.js` 只有**任务名、间隔、国旗码；不导出主机名/IP、节点 UUID、`target` 字段。**任务名本身会公开**——如果任务名就是目标域名/URL，它同样会出现在这个文件里，请用中性名称。
+- 国旗码在 monitor 模式下由目标 IP 查得（只发公网地址，内网/环回地址不会被发给第三方；可用 `--no-geo` 完全关闭）。
 - **实时数据**：Komari `/chicken/api/clients`、哪吒 `/chicken/api/v1/ws/server`；安装器自动补 WebSocket 反代。
-- **自托管**：模型/国旗从本站 `vendor/` 加载；联机服只监听回环；NPC 白名单只允许真实节点/任务 id。
+- **自托管**：模型/国旗默认只从本站 `vendor/` 加载；只有显式 `--allow-remote-models` 时才允许在本地缺模型时访问模型源。联机服只监听回环；NPC 白名单只允许真实节点/任务 id。
 
 ## 本地开发
 

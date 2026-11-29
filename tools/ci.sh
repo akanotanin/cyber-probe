@@ -8,6 +8,9 @@
 # 退出码 0 = 全绿；非 0 = 有失败（会指出是哪一步）。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
+# 中文 Windows 的控制台/管道是 GBK：补丁器会把子进程的 UTF-8 输出直接 print，
+# 不统一编码就会 UnicodeEncodeError（2026-11-30 复审）。只影响本脚本拉起的 python 子进程。
+export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
 
 # 站长的 tools/common.sh（不进公开库）里有机器别名/域名等本地设定；没有就用中性默认值。
 if [ -f tools/common.sh ]; then
@@ -86,6 +89,13 @@ if [ "$DATARC" = 0 ]; then
   ok "js/data.js 输入净化回归通过（$(printf '%s\n' "$DATAGUARD" | tail -1)）"
 else
   bad "js/data.js 输入净化回归失败：$(printf '%s\n' "$DATAGUARD" | grep -E '^FAIL|Error' | head -4 | tr '\n' ' ')"
+fi
+# 模型远端回退默认关闭：第三方 JS 不能因为本地缺模型就自动进同源页面
+MODELREMOTE="$(node tools/test_model_remote.mjs 2>&1)"; MODELRRC=$?
+if [ "$MODELRRC" = 0 ]; then
+  ok "modelUrls：默认只本地、opt-in 才远端"
+else
+  bad "modelUrls 远端回退门禁失败：$(printf '%s\n' "$MODELREMOTE" | grep -E 'FAIL|Error|assert' | head -4 | tr '\n' ' ')"
 fi
 
 # Komari → monitor 的字段映射（纯函数，不需要浏览器）：节点/实时上报/历史/ping 的字段名
@@ -311,7 +321,7 @@ rm -rf "$PT"
 # ── 3b) 审查回归（2026-11-03 报告）：多 server / tab 缩进的插入锚点、卸载失败回滚、
 #        cachebust 真的换版本号、用户自己写的 location 不被误删、NPC 名额不能被一条消息占满。
 REG_FAIL=""
-for t in tools/test_audit_fixes.py tools/test_audit_caddy.py tools/test_audit_server.py tools/test_audit_round2.py tools/test_audit_round3.py tools/test_audit_round4.py tools/test_komari_config.py tools/test_komari_installer.py tools/test_nezha_config.py tools/test_nezha_proxy.py; do
+for t in tools/test_audit_fixes.py tools/test_audit_caddy.py tools/test_audit_server.py tools/test_audit_round2.py tools/test_audit_round3.py tools/test_audit_round4.py tools/test_privacy.py tools/test_komari_config.py tools/test_komari_installer.py tools/test_nezha_config.py tools/test_nezha_proxy.py; do
   OUT="$($PY "$t" 2>&1)"; RC=$?
   if [ "$RC" = 0 ]; then
     ok "$(basename "$t") 全绿"

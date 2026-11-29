@@ -28,6 +28,13 @@ import subprocess
 import sys
 from datetime import datetime
 
+# 中文 Windows 控制台是 GBK：配置注释里有 ⚙ 等字符，打印时兜底（2026-11-30 复审）。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors='replace')
+    except Exception:
+        pass
+
 NGINX_DIR = '/etc/nginx/conf.d'
 CADDY_CONF = '/etc/caddy/Caddyfile'
 CADDY_DIR = '/etc/caddy/conf.d'
@@ -39,7 +46,8 @@ TLS_LINE = re.compile(
     r'^\s*(listen\s+(?:\[[^\]]+\]|[0-9A-Za-z.*_-]+)?:?443\b|ssl_certificate\b|ssl_certificate_key\b|include\s+/etc/letsencrypt/|'
     r'ssl_dhparam\b|ssl_protocols\b|ssl_ciphers\b|ssl_prefer_server_ciphers\b|'
     r'ssl_session_cache\b|ssl_session_timeout\b|ssl_session_tickets\b|ssl_stapling\b|'
-    r'ssl_trusted_certificate\b|ssl_ecdh_curve\b)')
+    r'ssl_trusted_certificate\b|ssl_ecdh_curve\b|'
+    r'add_header\s+Strict-Transport-Security\b)')
 
 
 def run(cmd, check=True):
@@ -50,6 +58,12 @@ def run(cmd, check=True):
         print(err or out, file=sys.stderr)
         sys.exit(p.returncode)
     return p.returncode, out, err
+
+
+def _nginx_path(p):
+    """nginx 的 root/alias 按空白切词：含空格的路径必须加引号（安装器已提前拒绝，这里兜底）。"""
+    s = str(p or '')
+    return '"%s"' % s if any(ch.isspace() for ch in s) else s
 
 
 def slug(domain):
@@ -98,7 +112,7 @@ server {{
     listen [::]:80;
     server_name {host};
 
-    root {a.webroot};
+    root {_nginx_path(a.webroot)};
     index index.html;
     charset utf-8;
 
@@ -150,6 +164,11 @@ server {{
     location / {{
         try_files $uri $uri/ =404;
         add_header Cache-Control "no-cache" always;
+        # 安全响应头：农场与监控后台同源，XSS 的影响会被放大。
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
     }}
 }}
 """
@@ -177,6 +196,12 @@ def caddy_body(a):
 \thandle {{
 \t\troot * {a.webroot}
 \t\tfile_server
+\t\theader {{
+\t\t\tX-Content-Type-Options "nosniff"
+\t\t\tReferrer-Policy "no-referrer"
+\t\t\tX-Frame-Options "DENY"
+\t\t\tContent-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+\t\t}}
 \t}}
 }}
 """
@@ -338,8 +363,16 @@ def main():
         if tls:
             cut = body.rstrip().rfind('}')
             if cut > 0:
-                body = body[:cut] + '\n'.join(tls) + '\n' + body[cut:]
+                # certbot --nginx 通常还会另建一个 80 端口 server 块做 HTTP→HTTPS 跳转。
+                # 我们整文件重写会把它丢掉；只要旧文件里仍有 443，就在主 server 块里补一条
+                # 等价的 scheme 跳转（否则重装后 HTTP 不再跳 HTTPS，HSTS 也形同虚设）。
+                redirect = ''
+                if any(re.match(r'\s*listen\s+.*\b443\b', ln) for ln in tls):
+                    redirect = '    if ($scheme != "https") { return 301 https://$host$request_uri; }\n'
+                body = body[:cut] + '\n'.join(tls) + '\n' + redirect + body[cut:]
                 print(f'  保留原 vhost 里的 {len(tls)} 行 TLS 配置（listen 443 / ssl_*）')
+                if redirect:
+                    print('  旧 vhost 有 443：补回 HTTP→HTTPS 跳转')
 
     atomic_write(path, body)
     print('  写好站点文件')

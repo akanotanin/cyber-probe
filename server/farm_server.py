@@ -279,6 +279,8 @@ CPU_SCALE_MAX = 1.35         # 体型随负载缩放上限（原站：1.0 + cpu/
 # ---- 输入净化与滥用防护（2026-09-24 加固，对齐原站游戏服的安全基线）----
 MAX_CLIENTS = 60            # 同时在场的并发连接硬顶（原站是 200 sockets / 60 players；60 是压测前的保守值）
 MAX_PER_IP = 12             # 同一个访客 IP 的并发连接上限（一家人/NAT 共用出口、多开标签页都会叠在同一 IP 上，别误伤）
+MAX_NEW_PER_IP_PER_MIN = 30  # 每 IP 每分钟新建连接上限（只对非环回；防连断刷日志/占名额）
+CONN_RATE_TABLE_MAX = 4096   # 连接速率表的硬上限（换 IP 的连接不能把 dict 撑大）
 MAX_NPCS = 64               # 全服探针鸡/网站鸡总数上限（名单由客户端上报，必须设顶）
 # 大白鹅/看门狗是服务端自己放养的，但数量也不能由运维随手填：
 # 主循环每帧对 NPC 做 O(N²) 软分离（separate_probes），实测 800 只鹅已经 126ms/帧，
@@ -1162,7 +1164,22 @@ def _is_cf_edge(ip):
 
 
 def client_ip(headers, writer):
-    """访客 IP：优先代理覆盖的 x-real-ip；若对端是 CF 边缘，改用真实 CF-Connecting-IP。"""
+    """访客 IP：优先代理覆盖的 x-real-ip；若对端是 CF 边缘，改用真实 CF-Connecting-IP。
+
+    ⚠ 头只在**对端是回环地址**时才可信：默认部署里只有本机 nginx/Caddy 能连到
+      127.0.0.1；若有人把 --host 改成 0.0.0.0，直连者自送 X-Real-IP 就能绕过每 IP 限流。
+      非回环一律用 peer 地址（2026-11-30 复审）。
+    """
+    try:
+        peer = str(writer.get_extra_info('peername')[0])
+    except Exception:
+        peer = '?'
+    try:
+        trust_headers = ipaddress.ip_address(peer).is_loopback
+    except ValueError:
+        trust_headers = False
+    if not trust_headers:
+        return peer
     h = headers or {}
     xri = str(h.get('x-real-ip') or '').split(',')[0].strip()
     cfi = str(h.get('cf-connecting-ip') or '').split(',')[0].strip()
@@ -1175,11 +1192,7 @@ def client_ip(headers, writer):
     v = str(h.get('x-forwarded-for') or '').split(',')[0].strip()
     if v:
         return v
-    try:
-        peer = writer.get_extra_info('peername')
-        return str(peer[0]) if peer else '?'
-    except Exception:
-        return '?'
+    return peer
 
 
 async def read_handshake(reader, writer):
@@ -1376,6 +1389,7 @@ class Game:
         self.spawn_dogs(DOG_COUNT if dogs is None else int(dogs))
         self.conns = 0                # 当前连接数（含握手中/已连接），并发上限用
         self.refused = 0              # 累计被拒连接数（日志用）
+        self.conn_win = {}            # IP -> [窗口起点, 本分钟新建连接数]（只对非环回）
         self.left_board = []          # 离场玩家的啄倒记录（啄倒榜上灰显，只留分数 > 0 的）
         # roster 改成「标脏 + 主循环合并发送」：每次进出场/改名都全场广播一份名单，
         # 一个连接反复 connect/close（每轮 2 份广播）就能把出口打满（2026-11-04 复审）。
@@ -1517,6 +1531,32 @@ class Game:
         x, z = best or (0.0, 0.0)
         c.x, c.z, c.y, c.yaw = x, z, ground_height(x, z), random.random() * 6.28
 
+    def _allow_new_conn(self, ip):
+        """每 IP 每分钟新建连接数（令牌桶的简化版）。
+
+        ⚠ 只限非环回：本机测试/本机反代不受影响；生产里 ip 来自 X-Real-IP，
+        所以真实访客仍会被限。目的是挡住“连上就断”的 churn（日志/握手 CPU/名额）。
+        """
+        try:
+            if ipaddress.ip_address(ip).is_loopback:
+                return True
+        except ValueError:
+            pass
+        t = time.monotonic()
+        rec = self.conn_win.get(ip)
+        if rec is None or t - rec[0] >= 60.0:
+            self.conn_win[ip] = [t, 1]
+        elif rec[1] >= MAX_NEW_PER_IP_PER_MIN:
+            return False
+        else:
+            rec[1] += 1
+        # 换 IP 的连接不能把表撑大：超限时按窗口起点淘汰最旧的一批
+        if len(self.conn_win) > CONN_RATE_TABLE_MAX:
+            overflow = len(self.conn_win) - CONN_RATE_TABLE_MAX
+            for k in sorted(self.conn_win, key=lambda x: self.conn_win[x][0])[:overflow]:
+                self.conn_win.pop(k, None)
+        return True
+
     async def handle(self, reader, writer):
         """连接入口：先判并发上限，再交给 _serve()。
 
@@ -1544,6 +1584,15 @@ class Game:
             return
         # 准入判定放在"回 101"之前：被拒的连接一条 101 都不该收到（否则客户端以为自己连上了）
         ip = client_ip(headers, writer)
+        if not self._allow_new_conn(ip):
+            self.refused += 1
+            if self.refused == 1 or self.refused % 100 == 0:
+                log(f'拒绝连接：{ip} 新建连接过快（累计拒绝 {self.refused}）')
+            writer.write(b'HTTP/1.1 429 Too Many Requests\r\ncontent-length: 0\r\n'
+                         b'retry-after: 60\r\n\r\n')
+            await _drain(writer)
+            writer.close()
+            return
         if sum(1 for o in self.clients.values() if o.ip == ip) >= MAX_PER_IP:
             self.refused += 1
             log(f'拒绝连接：同一 IP 并发已达 {MAX_PER_IP}（{ip}，累计拒绝 {self.refused}）')

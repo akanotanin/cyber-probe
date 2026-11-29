@@ -16,14 +16,21 @@ function fallbackBase() {
   return String(v).replace(/\/?$/, '/');
 }
 
-/** 某个模型可以尝试的 URL 列表：本地优先，其次远端（没配远端就只有本地） */
+/** 某个模型可以尝试的 URL 列表：默认只有本地；显式允许时才追加远端。
+ *
+ * 为什么默认关闭：农场与监控/管理后台同源，远端模型模块是会在页面里执行的第三方 JS。
+ * 模型源被投毒时，它可以直接读同源接口、带 Cookie 调后台。需要 CDN 兜底的部署
+ * 必须在安装时显式 `--allow-remote-models`（写入 CP_OPTIONS.allowRemoteModels）。
+ */
 export function modelUrls(id) {
   // cachebust 改不到运行时拼出来的 vendor/models/<id>.js；用安装器写进 site-options 的
   // assetsV 打戳，否则 update 后 CF 可能继续发 4 小时旧模型。
   const v = (typeof window !== 'undefined' && window.CP_OPTIONS && window.CP_OPTIONS.assetsV) || '';
   const q = v ? '?v=' + encodeURIComponent(String(v)) : '';
   const list = [MODEL_DIR + id + '.js' + q];
-  const fb = fallbackBase();
+  const allowRemote = typeof window !== 'undefined' && window.CP_OPTIONS
+    && window.CP_OPTIONS.allowRemoteModels === true;
+  const fb = allowRemote ? fallbackBase() : '';
   if (fb) list.push(fb + id + '.mjs');
   return list;
 }

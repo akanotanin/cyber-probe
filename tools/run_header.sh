@@ -41,6 +41,7 @@ NGINX_CONF=""
 CADDYFILE=""
 PROXY=auto            # nginx | caddy | auto | none
 NO_GEO=0
+ALLOW_REMOTE_MODELS=0  # 1 = 本地模型缺失时允许浏览器回退到模型源（会把第三方 JS 引进同源页面）
 GEESE=""             # 场上放养的 NPC·大白鹅数量（空 = 用默认/上次设置）
 DOGS=""              # 看门狗数量
 SHOW_WEB=1            # 是否出现「网站鸡」
@@ -108,6 +109,7 @@ cyber-probe 一键部署包 —— 把 monitor hub / Komari / 哪吒监控的探
   --mount   path|domain   挂载方式：path=挂在已有站点子路径（默认），domain=独立域名站点
   --settings <路径>       设置文件（默认 /etc/cyber-probe/farm.conf；同机多实例必用）
   --no-geo                生成 config.js 时不查国旗接口（离线/隐私环境）
+  --allow-remote-models   允许浏览器在本地模型缺失时从模型源加载（默认关闭：第三方 JS 会进入同源页面）
   --yes, -y               不问任何问题，全用默认值/上次设置
   --dry-run               只打印将要写入的设置，不改系统
   --force                 update 时即使发布页那份比本地旧也覆盖
@@ -124,7 +126,7 @@ CLI_GEESE=0; CLI_DOGS=0; CLI_WEB=0; CLI_HC=0; CLI_HM=0; CLI_HX=0; CLI_PATH=0; CL
 # 自定义安装位置也必须记进设置文件：重装/卸载靠它找回自己那一份，
 # 否则会退回默认名去停服/删目录 —— 同机若还装着默认命名的那份，就会被误删。
 CLI_NGINX_CONF=0; CLI_CADDYFILE=0; CLI_SVC=0; CLI_WR=0; CLI_AD=0; CLI_DOMAIN=0; CLI_PROXY=0
-CLI_HUB_PORT=0; CLI_SOURCE=0; CLI_KOMARI_URL=0; CLI_NEZHA_URL=0; CLI_MONITOR_DB=0; CLI_NO_GEO=0
+CLI_HUB_PORT=0; CLI_SOURCE=0; CLI_KOMARI_URL=0; CLI_NEZHA_URL=0; CLI_MONITOR_DB=0; CLI_NO_GEO=0; CLI_ALLOW_REMOTE=0
 
 while [ $# -gt 0 ]; do
   # 带值的参数少给一个值时，set -u 会抛 "unbound variable"（或被 shift 静默吞掉）——
@@ -161,6 +163,7 @@ while [ $# -gt 0 ]; do
     --nginx-conf) NGINX_CONF="$2"; CLI_NGINX_CONF=1; shift 2 ;;
     --caddyfile) CADDYFILE="$2"; CLI_CADDYFILE=1; shift 2 ;;
     --no-geo) NO_GEO=1; CLI_NO_GEO=1; shift ;;
+    --allow-remote-models) ALLOW_REMOTE_MODELS=1; CLI_ALLOW_REMOTE=1; shift ;;
     --yes|-y) YES=1; INTERACTIVE=0; shift ;;
     --interactive|-i) INTERACTIVE=1; shift ;;
     --dry-run) DRY_RUN=1; YES=1; shift ;;
@@ -258,6 +261,7 @@ load_settings() {
       NGINX_CONF) f_nginx_conf="$v" ;;
       MONITOR_DB) f_monitor_db="$v"; [ "$CLI_MONITOR_DB" = 1 ] || MONITOR_DB="$v" ;;
       NO_GEO) f_no_geo="$v"; [ "$CLI_NO_GEO" = 1 ] || NO_GEO="$v" ;;
+      ALLOW_REMOTE_MODELS) [ "$CLI_ALLOW_REMOTE" = 1 ] || ALLOW_REMOTE_MODELS="$v" ;;
     esac
   done < "$SETTINGS"
   # 文件里的值可能是坏的（手工编辑过）：读完再校验一次，坏的回退默认
@@ -381,6 +385,7 @@ CADDYFILE=$save_caddy
 NGINX_CONF=$save_nginx
 MONITOR_DB=$save_monitor_db
 NO_GEO=$save_no_geo
+ALLOW_REMOTE_MODELS=$ALLOW_REMOTE_MODELS
 EOF
   chmod 644 "$SETTINGS"
 }
@@ -460,8 +465,9 @@ url_js_str() {
 #   ① 服务端读的文本文件（$APPDIR/geese、$APPDIR/dogs，服务端启动时读）
 #   ② 前端读的 js/site-options.js（网站鸡开关、暴躁鸡阈值与上限）
 write_options() {
-  local web=false
+  local web=false allow_remote=false
   [ "$SHOW_WEB" = 1 ] && web=true
+  [ "${ALLOW_REMOTE_MODELS:-0}" = 1 ] && allow_remote=true
   mkdir -p "$APPDIR"
   printf '%s
 ' "$GEESE" > "$APPDIR/geese"
@@ -471,6 +477,12 @@ write_options() {
   assets_v="$(cat "$WEBROOT/version.txt" 2>/dev/null || cat "$WORK/VERSION" 2>/dev/null || date +%s)"
   assets_v="$(printf '%s' "$assets_v" | tr -cd 'A-Za-z0-9._-')"
   model_src_js="$(url_js_str "${MODEL_SRC:-}")"
+  # 模型源最终会进浏览器 import()：只接受 http(s)，别让 data:/javascript: 之类
+  # 借配置值在同源页面执行代码（2026-11-30 复审）。
+  case "$model_src_js" in
+    ''|http://*|https://*) ;;
+    *) say "  ⚠ 模型源不是 http(s)://，已忽略（现在：$model_src_js）"; model_src_js="" ;;
+  esac
   cat > "$WEBROOT/js/site-options.js" <<EOF
 // 由一键安装器写入（$(date +%Y-%m-%d\ %H:%M)）。改这里等价于跑一次 installer 的 config 模式。
 // 没有这个文件时前端用同样的默认值（见 js/data.js 顶部）。
@@ -481,6 +493,9 @@ window.CP_OPTIONS = {
   hotMax: $HOT_MAX,    // 最多几只暴躁鸡（0 = 不限）
   assetsV: '$assets_v',   // 给运行时拼的 vendor/models URL 打版本，绕开 CF 4h 缓存
   modelFallback: '$model_src_js',   // 模型源：本地缺的临时用它顶着（空 = 只用本地）
+  // 默认 false：本地模型缺失时退回自建道具，不让第三方 JS 进入与后台同源的页面。
+  // 确实需要 CDN 兜底才在 install 时加 --allow-remote-models。
+  allowRemoteModels: $allow_remote,
 };
 EOF
   chmod 644 "$WEBROOT/js/site-options.js"
@@ -557,6 +572,7 @@ normalize_settings() {
   # 没有设置文件（首次安装 / 刚 uninstall 过）时用默认值
   GEESE="${GEESE:-2}"; DOGS="${DOGS:-1}"; SHOW_WEB="${SHOW_WEB:-1}"
   HOT_CPU="${HOT_CPU:-55}"; HOT_MEM="${HOT_MEM:-85}"; HOT_MAX="${HOT_MAX:-0}"
+  ALLOW_REMOTE_MODELS="${ALLOW_REMOTE_MODELS:-0}"
   FARM_PATH="$(norm_path "$FARM_PATH")"
   [ "$MOUNT" = domain ] && FARM_PATH=/
   need_int '大白鹅数量' "$GEESE"
@@ -574,6 +590,18 @@ normalize_settings() {
   case "${SERVICE:-}" in
     ''|*[!A-Za-z0-9_.@-]*) die "service 名只能用字母/数字/._@-（现在：${SERVICE:-空}）" ;;
   esac
+  # 这些路径会被原样拼进 nginx 的 root/alias 与 systemd 单元；含空白/引号时
+  # 模板无法安全表达（nginx 会按空白切词）。在动系统之前就拒绝，别装到最后一步才失败。
+  case "${WEBROOT:-}" in
+    *[[:space:]\'\"]*) die "webroot 不能包含空白或引号：${WEBROOT}" ;;
+  esac
+  case "${APPDIR:-}" in
+    *[[:space:]\'\"]*) die "appdir 不能包含空白或引号：${APPDIR}" ;;
+  esac
+  case "${FARM_PATH:-}" in
+    *[!A-Za-z0-9._~/-]*) die "--path 只接受字母/数字/._~/-（现在：${FARM_PATH}）" ;;
+    *..*) die "--path 不能包含 ..（现在：${FARM_PATH}）" ;;
+  esac
   # 域名提前按 vhost.py 同一口径校验：别等改完旧配置才在 vhost.py 报错
   if [ "$MOUNT" = domain ] && [ -n "${DOMAIN:-}" ]; then
     case "$DOMAIN" in
@@ -587,6 +615,7 @@ normalize_settings() {
   [ "$HOT_CPU" -le 100 ] || die "CPU 阈值要 ≤100"
   [ "$HOT_MEM" -le 100 ] || die "内存阈值要 ≤100"
   case "$SHOW_WEB" in 1|0) ;; *) die "--show-web 只接受 0 或 1" ;; esac
+  case "$ALLOW_REMOTE_MODELS" in 1|0) ;; *) die "--allow-remote-models 只接受开关（内部值 0/1）" ;; esac
   case "$MOUNT" in path|domain) ;; *) die "--mount 只接受 path 或 domain" ;; esac
   # 保留 auto：真正的后端类型要 detect_hub 去认（在 normalize_settings 之后才跑）。
   case "${HUB_KIND:-auto}" in
@@ -1222,6 +1251,8 @@ install_site() {
   rm -rf "$stage"; mkdir -p "$stage"
   cp -a "$WORK/site/." "$stage/"
   gen_config "$stage/js/config.js"
+  # 国旗缓存键是目标 IP（不是域名）：只给 root 读，别让同机其他用户看到。
+  [ -f "$APPDIR/flag_cache.json" ] && chmod 600 "$APPDIR/flag_cache.json" 2>/dev/null || true
   # 模型/国旗本体：许可不允许随包分发，所以在这里现下（失败只告警，站点会退回自建道具）。
   # ⚠ install 会整体替换 webroot：上次配置过的源必须沿用，否则重装一次模型/国旗就全丢了
   #   （以前只有当前环境变量里带着 MODEL_CDN/FLAG_CDN 才会补回来）。
@@ -1248,9 +1279,30 @@ install_site() {
   # 静态站统一归 root:root（安装器本来就要求 root）。
   chown -R 0:0 "$stage" 2>/dev/null || true
   rm -rf "$old"
-  if [ -d "$WEBROOT" ]; then mv "$WEBROOT" "$old"; fi
-  mv "$stage" "$WEBROOT"
-  rm -rf "$old"
+  if [ -d "$WEBROOT" ]; then
+    if ! mv "$WEBROOT" "$old"; then
+      die "旧站点目录挪不开：$WEBROOT（请检查权限/占用）"
+    fi
+  fi
+  if ! mv "$stage" "$WEBROOT"; then
+    # 新站点没就位：把旧站点放回去，别让站点目录凭空消失
+    [ -d "$old" ] && mv "$old" "$WEBROOT" 2>/dev/null || true
+    die "静态站替换失败，已尝试恢复旧站点（$WEBROOT）"
+  fi
+  if [ -d "$old" ]; then
+    # 旧站点不再直接删除：用户可能在里面放了 ads.txt/额外素材。
+    # 保留最近 BAK_KEEP 份，路径打印出来，方便找回。
+    local bak="${WEBROOT}.bak-$(date +%Y%m%d-%H%M%S)"
+    if mv "$old" "$bak" 2>/dev/null; then
+      say "  旧站点已备份 $bak（保留最近 ${BAK_KEEP} 份）"
+      local old_bak
+      while IFS= read -r old_bak; do
+        [ -n "$old_bak" ] && rm -rf -- "$old_bak"
+      done < <(ls -1dt -- "${WEBROOT}".bak-* 2>/dev/null | tail -n +$((BAK_KEEP + 1)))
+    else
+      say "  ⚠ 旧站点备份失败，保留在原处：$old"
+    fi
+  fi
   say "  静态站就位 $WEBROOT（$(find "$WEBROOT" -type f | wc -l) 个文件，$(du -sh "$WEBROOT" | cut -f1)）"
 }
 
@@ -1667,15 +1719,35 @@ do_update() {
     rm -rf "$tmp"
     die "下载失败（没网 / 被墙 / 发布页没有 cyber-probe.run）—— 也可以手动下载后跑 install"
   fi
-  if ! grep -q '^__ARCHIVE_BELOW__$' "$tmp/pkg.run"; then
+  # 先校验、后执行：下面的 `bash cyber-probe.run version/install` 都是以 root 跑下载来的代码。
+  # .sha256 里的文件名是 cyber-probe.run，下载文件叫 pkg.run，先复制成同名再校验。
+  if ! curl -fsSL --max-time 60 "$url.sha256" -o "$tmp/pkg.sha256"; then
+    rm -rf "$tmp"
+    die "下载校验和失败（发布页缺少 cyber-probe.run.sha256）—— 不执行未校验的包"
+  fi
+  tr -d '\r' < "$tmp/pkg.sha256" > "$tmp/pkg.sha256.norm" && mv -f "$tmp/pkg.sha256.norm" "$tmp/pkg.sha256"
+  cp "$tmp/pkg.run" "$tmp/cyber-probe.run"
+  local sha_ok=0
+  if command -v sha256sum >/dev/null 2>&1; then
+    ( cd "$tmp" && sha256sum -c pkg.sha256 >/dev/null 2>&1 ) && sha_ok=1
+  elif command -v shasum >/dev/null 2>&1; then
+    ( cd "$tmp" && shasum -a 256 -c pkg.sha256 >/dev/null 2>&1 ) && sha_ok=1
+  else
+    rm -rf "$tmp"; die "找不到 sha256sum/shasum，无法校验发布包 —— 请先安装 coreutils"
+  fi
+  if [ "$sha_ok" != 1 ]; then
+    rm -rf "$tmp"
+    die "发布包 sha256 校验失败（下载损坏或被替换）—— 已拒绝执行"
+  fi
+  if ! grep -q '^__ARCHIVE_BELOW__$' "$tmp/cyber-probe.run"; then
     rm -rf "$tmp"; die "下载到的文件不是完整包（缺载荷标记）"
   fi
-  if ! bash "$tmp/pkg.run" version >/dev/null 2>&1; then
+  if ! bash "$tmp/cyber-probe.run" version >/dev/null 2>&1; then
     rm -rf "$tmp"; die "下载到的包跑不起来（version 自检失败）"
   fi
   local remote local_v newest
   # grep 没匹配到会返回 1，set -e 下整条赋值把脚本干掉；nogit 版本（YYYYMMDDHHMM-nogit）也匹配不到
-  remote="$(bash "$tmp/pkg.run" version 2>/dev/null | grep -oE '[0-9]{8,12}(-[0-9a-zA-Z]+)?' | head -1 || true)"
+  remote="$(bash "$tmp/cyber-probe.run" version 2>/dev/null | grep -oE '[0-9]{8,12}(-[0-9a-zA-Z]+)?' | head -1 || true)"
   local_v="$(cat "$WEBROOT/version.txt" 2>/dev/null || echo '')"
   newest="$(printf '%s
 %s
@@ -1690,7 +1762,7 @@ do_update() {
   # 自定义设置路径必须传下去：否则升级后的实例会去读默认路径，等于换了一套设置
   local sub=(install --yes)
   [ "$SETTINGS" = /etc/cyber-probe/farm.conf ] || sub+=(--settings "$SETTINGS")
-  if ! bash "$tmp/pkg.run" "${sub[@]}"; then
+  if ! bash "$tmp/cyber-probe.run" "${sub[@]}"; then
     rm -rf "$tmp"
     die "升级失败（临时目录已清理；旧版本还在跑，可重试或手动下载后 install）"
   fi
@@ -1769,9 +1841,15 @@ do_uninstall() {
   fi
   if [ -f "$SETTINGS" ]; then
     cp -p "$SETTINGS" "/root/cyber-probe-farm.conf.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
-    rm -f "$SETTINGS"
-    rmdir "$(dirname "$SETTINGS")" 2>/dev/null || true      # 空目录别留在 /etc 里
-    say "  设置文件已备份到 /root 并删除"
+    if [ "${rc:-0}" = 0 ]; then
+      rm -f "$SETTINGS"
+      rmdir "$(dirname "$SETTINGS")" 2>/dev/null || true      # 空目录别留在 /etc 里
+      say "  设置文件已备份到 /root 并删除"
+    else
+      # 反代块没摘干净时，设置是用户按原样重试/修配置的唯一依据，不能删。
+      say "  ⚠ 反代块没摘干净：设置保留在 $SETTINGS"
+      say "    修好后重跑：sudo bash $SELF uninstall --settings $SETTINGS --yes"
+    fi
   fi
   say "卸载完成（hub 与站点其余配置未动）"
 }

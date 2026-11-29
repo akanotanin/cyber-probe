@@ -16,6 +16,13 @@ import os
 import re
 import sys
 
+# 中文 Windows 控制台是 GBK：输出里有中文文件名，兜底避免日志编码失败。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors='replace')
+    except Exception:
+        pass
+
 ROOT = sys.argv[1] if len(sys.argv) > 1 else '/var/www/cyber-probe'
 STAMP = sys.argv[2] if len(sys.argv) > 2 else '1'
 

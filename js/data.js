@@ -89,17 +89,37 @@ export function shortCpu(name) {
 
 // ---- 数据源 ----
 // signal 用来在「页面切到后台」时把在途请求一并丢弃（hub 1.4.0 起的推荐做法）。
+// 另加 15s 超时：后端半开/慢速响应时不能无限挂着，否则 refreshPing 会越堆越多。
 async function getJSON(path, signal) {
-  const r = await fetch(API + path, { headers: { accept: 'application/json' }, signal });
   // 错误会显示在公开页面上：把 uuid 查询值脱敏，别把节点 UUID 带进 UI。
   const safePath = path.replace(/([?&]uuid=)[^&]*/gi, '$1…');
-  if (!r.ok) throw new Error(`${safePath} → HTTP ${r.status}`);
-  const d = await r.json();
-  // Komari 的错误也可能是 HTTP 200 + {status:"error"}（例如私有站点模式），别当成数据往下传。
-  if (CONF.source === 'komari' && d && typeof d === 'object' && d.status === 'error') {
-    throw new Error(d.message || `${safePath} → Komari error`);
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try { ctrl.abort(); } catch { /* 已结束 */ }
+  }, 15000);
+  const forwardAbort = () => { try { ctrl.abort(); } catch { /* 已结束 */ } };
+  if (signal) {
+    if (signal.aborted) forwardAbort();
+    else signal.addEventListener('abort', forwardAbort, { once: true });
   }
-  return d;
+  try {
+    const r = await fetch(API + path, { headers: { accept: 'application/json' }, signal: ctrl.signal });
+    if (!r.ok) throw new Error(`${safePath} → HTTP ${r.status}`);
+    const d = await r.json();
+    // Komari 的错误也可能是 HTTP 200 + {status:"error"}（例如私有站点模式），别当成数据往下传。
+    if (CONF.source === 'komari' && d && typeof d === 'object' && d.status === 'error') {
+      throw new Error(d.message || `${safePath} → Komari error`);
+    }
+    return d;
+  } catch (e) {
+    if (timedOut) throw new Error(`${safePath} → 请求超时（15 秒）`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    if (signal && signal.removeEventListener) signal.removeEventListener('abort', forwardAbort);
+  }
 }
 /** 切后台时被打断的请求会抛 AbortError —— 那不是数据错误，别显示成「探针数据读取失败」。 */
 const isAbort = (e) => !!e && (e.name === 'AbortError' || /abort/i.test(String(e.message || '')));
@@ -121,6 +141,7 @@ export class Farm {
     this.error = null;
     this.detailCache = new Map(); // `${nodeId}:${hours}:${points}` -> {t, data}
     this._rr = 0;
+    this._pingBusy = false;        // ping 轮询的并发闸（慢后端不叠请求）
     this._pingSkew = 0;           // 浏览器时钟 - hub 服务器时钟（秒）；避免访客时钟偏快把样本全判过期
     // 保留天数：monitor 由 /api/me 的 history_days 给出；Komari 先读 config.js 的
     // HISTORY_DAYS（安装时按 /api/public 的 record_preserve_time 写好），运行时再刷新。
@@ -575,6 +596,8 @@ export class Farm {
     // 每节点延迟只在打开详情时按需查（游客 1d）。这里不发请求。
     if (CONF.source === 'nezha') return;
     if (!this.nodes.length) return;
+    if (this._pingBusy) return;       // 上一轮还没回来：别在慢后端上叠请求
+    this._pingBusy = true;
     const n = this.nodes[this._rr++ % this.nodes.length];
     try {
       await this._fetchPing(n);
@@ -586,6 +609,8 @@ export class Farm {
       if (isAbort(e)) return;
       this.error = String(e.message || e);
       this._emit();
+    } finally {
+      this._pingBusy = false;
     }
   }
 

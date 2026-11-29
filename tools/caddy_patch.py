@@ -27,6 +27,16 @@ import shutil
 import subprocess
 import sys
 
+# 中文 Windows 的控制台是 GBK：脚本会 print 远端/子进程的 UTF-8 输出，
+# 不兜底会 UnicodeEncodeError（2026-11-30 复审）。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors='replace')
+    except Exception:
+        pass
+# 子进程 stdout 编码跟随区域设置；显式 UTF-8 才能和「UTF-8 打开的临时输出文件」对齐。
+_UTF8_ENV = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+
 ARGS = list(sys.argv[1:])
 LOCAL = '--local' in ARGS
 REMOVE = '--remove' in ARGS
@@ -131,6 +141,12 @@ handle __PREFIX__ws {
 handle_path __PREFIX__* {
 \troot * __WEBROOT__
 \tfile_server
+\theader {
+\t\tX-Content-Type-Options "nosniff"
+\t\tReferrer-Policy "no-referrer"
+\t\tX-Frame-Options "DENY"
+\t\tContent-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+\t}
 }
 handle __PREFIX_NS__ {
 \t# ⚠ 必须显式写 `*` 当 matcher：`redir /chicken/ 301` 会被 Caddy 解析成
@@ -460,7 +476,7 @@ def run_py(script_text, extra):
             with open(opath, 'w', encoding='utf-8', newline='') as fo, \
                  open(epath, 'w', encoding='utf-8', newline='') as fe:
                 r = subprocess.run([sys.executable or 'python3', spath] + extra,
-                                   stdout=fo, stderr=fe)
+                                   stdout=fo, stderr=fe, env=_UTF8_ENV)
             out = open(opath, encoding='utf-8', errors='replace').read()
             err = open(epath, encoding='utf-8', errors='replace').read()
         finally:

@@ -26,13 +26,38 @@ const isTouch = matchMedia('(pointer: coarse)').matches
 if (CFG.SITE_NAME) document.title = CFG.SITE_NAME;
 
 // ---------- 渲染 ----------
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+function fatal3d(message) {
+  const boot = document.getElementById('boot');
+  if (boot) {
+    boot.innerHTML = '<span>' + message + '</span>';
+  }
+  const hud = document.getElementById('hud');
+  if (hud) hud.classList.add('hidden');
+  console.error('[cyber-probe] ' + message);
+}
+
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+} catch (e) {
+  // 老设备/无 WebGL/GPU 黑名单：不要一直停在「正在布置农场…」，给一句人话和后台入口。
+  fatal3d('这台设备无法启动 3D（WebGL 不可用）。<br>请换用支持 WebGL 的浏览器；管理后台：<a href="/admin/">/admin</a>');
+  throw e;
+}
 renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 $('app').appendChild(renderer.domElement);
 const canvas = renderer.domElement;
+
+// GPU 重置/切后台回来时，WebGL 上下文可能丢；不处理就是画面永久冻结。
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  const b = document.getElementById('banner');
+  if (b) { b.textContent = '3D 渲染中断，正在尝试恢复…'; b.classList.add('show'); }
+});
+canvas.addEventListener('webglcontextrestored', () => location.reload());
 
 const world = buildScene(renderer);
 const { scene, camera } = world;
@@ -912,6 +937,7 @@ function separateEntities() {
 const ST_FLEE = 32, ST_FIGHT = 64;
 let lastT = performance.now(), hudT = 0, peckCd = 0, wingCd = 0, netT = 0;
 function tick(now) {
+  try {
   const dt = Math.min(0.05, (now - lastT) / 1000);
   lastT = now;
   peckCd = Math.max(0, peckCd - dt);
@@ -1110,6 +1136,17 @@ function tick(now) {
   world.update(dt, player.pos);   // 云飘 / 风车水车转 / 栅栏门开合（纯装饰，不影响逻辑）
   renderer.render(scene, camera);
   requestAnimationFrame(tick);
+  } catch (e) {
+    // 单帧异常不能让整个 rAF 链停住（否则页面永远定格、连错误提示都不再更新）。
+    // 只提示一次，避免每帧刷屏；下一帧继续尝试。
+    if (!window.__cpTickErr) {
+      window.__cpTickErr = true;
+      const b = document.getElementById('banner');
+      if (b) { b.textContent = '渲染出现异常，已跳过该帧（详情见控制台）'; b.classList.add('show'); }
+      console.error('[cyber-probe] tick 异常：', e);
+    }
+    requestAnimationFrame(tick);
+  }
 }
 
 addEventListener('resize', () => {

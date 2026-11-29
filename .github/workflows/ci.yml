@@ -1,0 +1,52 @@
+name: ci
+
+# 发布前的门禁必须在 PR/push 上可见：本地 `bash tools/ci.sh --fast` 绿了才算。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  fast:
+    name: fast gate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PY: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Generate config.js (ignored in git)
+        shell: bash
+        run: python tools/gen_config.py --stub --out js/config.js
+      - name: Fast gates
+        shell: bash
+        run: bash tools/ci.sh --fast
+
+  server:
+    name: server protocol tests
+    runs-on: ubuntu-latest
+    env:
+      PY: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Full CI (server tests; browser skipped without a hub)
+        shell: bash
+        run: |
+          python tools/gen_config.py --stub --out js/config.js
+          bash tools/ci.sh

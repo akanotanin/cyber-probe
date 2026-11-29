@@ -161,7 +161,8 @@ write_noeol(target5,
             '    listen 443 ssl; # managed by Certbot\n'
             '    listen [::]:443 ssl ipv6only=on; # managed by Certbot\n'
             '    ssl_certificate /etc/letsencrypt/live/farm.test/fullchain.pem;\n'
-            '    ssl_certificate_key /etc/letsencrypt/live/farm.test/privkey.pem;\n\n'
+            '    ssl_certificate_key /etc/letsencrypt/live/farm.test/privkey.pem;\n'
+            '    add_header Strict-Transport-Security "max-age=31536000" always;\n\n'
             '    root /old;\n    location / { try_files $uri $uri/ =404; }\n}\n')
 r = run([VHOST, '--proxy', 'nginx', '--domain', 'farm.test', '--webroot', '/srv/new',
          '--hub-port', '28080', '--ws-port', '28910', '--conf', d5, '--no-reload'])
@@ -169,6 +170,10 @@ new5 = read_raw(target5)
 check('vhost(nginx)：重装保留 listen [::]:443（IPv6 HTTPS 不再被丢掉）',
       r.returncode == 0 and 'listen [::]:443' in new5 and 'ssl_certificate_key' in new5,
       r.stdout + r.stderr + new5)
+check('vhost(nginx)：重装保留 HSTS', 'Strict-Transport-Security' in new5, new5)
+check('vhost(nginx)：旧 443 会补回 HTTP→HTTPS 跳转',
+      'if ($scheme != "https")' in new5 and 'return 301 https://$host$request_uri' in new5, new5)
+check('vhost(nginx)：静态块带 CSP', 'Content-Security-Policy' in new5, new5)
 check('vhost(nginx)：新 webroot 生效', 'root /srv/new;' in new5, new5)
 
 # ---- ⑥ nginx：连续空行不被重排；CRLF 保持 ----
@@ -350,6 +355,21 @@ check('client_ip：普通 X-Real-IP 优先（直连/非 CF 不信任 CF 头）',
       farm.client_ip({'x-real-ip': '198.51.100.7', 'cf-connecting-ip': '203.0.113.9'}, _W()) == '198.51.100.7')
 check('client_ip：X-Real-IP 是 CF 边缘时改用 CF-Connecting-IP',
       farm.client_ip({'x-real-ip': '172.64.0.1', 'cf-connecting-ip': '203.0.113.9'}, _W()) == '203.0.113.9')
+
+class _RemoteW:
+    def get_extra_info(self, _):
+        return ('203.0.113.50', 1234)
+
+check('client_ip：非回环对端不信任伪造的 X-Real-IP',
+      farm.client_ip({'x-real-ip': '198.51.100.7'}, _RemoteW()) == '203.0.113.50',
+      farm.client_ip({'x-real-ip': '198.51.100.7'}, _RemoteW()))
+
+_g = farm.Game(tick_hz=20, geese=0, dogs=0)
+_allowed = [_g._allow_new_conn('203.0.113.9') for _ in range(farm.MAX_NEW_PER_IP_PER_MIN + 1)]
+check('连接速率：非回环 IP 每分钟第 N+1 次被拒',
+      all(_allowed[:farm.MAX_NEW_PER_IP_PER_MIN]) and _allowed[-1] is False, str(_allowed[-3:]))
+check('连接速率：环回地址不受限（本机测试/本机反代）',
+      all(_g._allow_new_conn('127.0.0.1') for _ in range(farm.MAX_NEW_PER_IP_PER_MIN * 3)))
 
 # ⑨ dog：?nomodels、dispose 几何体、迟到的 loadModel 取消
 dog_src = (ROOT / 'js' / 'dog.js').read_text(encoding='utf-8')

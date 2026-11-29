@@ -8,4 +8,7 @@ window.CP_OPTIONS = {
   // 模型源（可选）：本地 vendor/models/ 里缺的模型用它临时顶着，安装/更新时会把缺的补到本地。
   // 空串 = 只用本地文件（缺了就退回内置的自建道具）。由安装器/部署按需写入。
   modelFallback: '',
+  // 是否允许运行时从上面的模型源 import 第三方 JS。默认 false：
+  // 农场与监控后台同源，第三方模块一旦被投毒就能读到同源接口。
+  allowRemoteModels: false,
 };
