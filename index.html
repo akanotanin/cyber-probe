@@ -26,8 +26,15 @@
 <body>
 <div id="app"></div>
 
-<!-- 首屏：精细模型到位前先不显示 3D 画布（切换逻辑在主模块的 reveal） -->
-<div id="boot"><span>🐔 正在布置农场…</span></div>
+<!-- 首屏：3D 画布淡入前先显示这块（主模块里 showWorld 会把它收掉）
+     内容是像素载入动画（js/loading.js），原来那行「🐔 正在布置农场…」的胶囊提示条
+     保留了同一个元素 #boot，只是里面换成一颗 216×128 的画布 + 一行小字。 -->
+<div id="boot">
+  <div class="ld-stage">
+    <canvas id="ld-canvas" width="216" height="128"></canvas>
+    <p class="ld-tip">农场正在搭起来 …</p>
+  </div>
+</div>
 
 <!-- HUD -->
 <div id="hud">
@@ -41,23 +48,26 @@
          只剩一个 🖥：开「探针列表」悬浮层（列表、服务器详情、管理后台入口都在里面；
          桌面还可以直接按 Tab 开关）。 -->
     <div id="tools">
-      <button id="btn-probes" type="button" title="探针列表（Tab）：这台站监控的所有服务器" aria-label="探针列表">🖥</button>
+      <button id="btn-probes" type="button" title="探针列表（Tab）：这台站监控的所有服务器" aria-label="探针列表" aria-controls="plist" aria-expanded="false">🖥</button>
     </div>
   </div>
 
-  <div id="feed"></div>
-  <div id="banner"></div>
+  <!-- 动态播报：读屏用户要能听到「被啄 / 断线 / 网络劣化」，内容本身仍是 textContent -->
+  <div id="feed" aria-live="polite" aria-relevant="additions"></div>
+  <div id="banner" role="status" aria-live="polite"></div>
 
-  <!-- 右上啄倒榜：默认收起，点标题展开/收起。行 = 场上每只鸡的啄倒数（服务端裁定） -->
-  <div id="board" class="collapsed" title="点击展开 / 收起">
-    <h3 id="board-title">🐔 啄倒榜</h3>
+  <!-- 右上啄倒榜：行 = 场上每只鸡的啄倒数（服务端裁定，main.js 从快照算好喂进来）
+       ⚠ 不能把整个容器设成 role="button"：它会让榜单里的每一行在无障碍树里被 presentational 化，
+       读屏用户听不到「谁啄倒了谁」。改成「标题是个按钮、内容照常可读」。 -->
+  <div id="board" class="collapsed">
+    <h3 id="board-title"><button id="board-toggle" type="button" aria-expanded="false" aria-controls="board-rows">🐔 啄倒榜</button></h3>
     <div id="board-rows"></div>
   </div>
 
   <!-- 左下自身卡片：名字 / 血量 / 啄倒数 -->
   <div id="me">
     <div id="me-name">–</div>
-    <div id="hpbar"><div id="hpfill"></div></div>
+    <div id="hpbar" role="progressbar" aria-label="血量" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><div id="hpfill"></div></div>
     <div id="score"></div>
   </div>
 
@@ -75,7 +85,7 @@
   </div>
 </div>
 
-<div id="errbar" class="hidden"></div>
+<div id="errbar" class="hidden" role="alert" aria-live="assertive"></div>
 
 <!-- 探针列表悬浮层：网页正中弹出，列表 + 服务器详情 + 管理后台入口都在这一个面板里。
      · 列表：加进监控的每台服务器（数据来自 /api/nodes，6 秒一轮）

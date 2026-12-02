@@ -11,7 +11,12 @@ import { Net } from './net.js';
 import { Feathers, Dust } from './feathers.js';
 import { Sfx } from './sfx.js';
 import { decorate } from './models.js';
+import { LITE, CALM } from './prefs.js';
+import { createPost } from './post.js';
+import { mount as mountLoading } from './loading.js';
 import * as CFG from './config.js';
+
+const DEFAULT_YAW = 3.72;   // 默认朝向：朝西北看鸡舍 + 水井那片主景（与 niwatori 1.4.4 的构图一致）
 
 const $ = (id) => document.getElementById(id);
 // 触屏笔记本的 Chrome/Edge 也常暴露 ontouchstart（但主指针仍是鼠标）：
@@ -27,6 +32,7 @@ if (CFG.SITE_NAME) document.title = CFG.SITE_NAME;
 
 // ---------- 渲染 ----------
 function fatal3d(message) {
+  try { window.__NIWATORI_LOAD__?.fail?.(); } catch { /* 没挂上 */ }
   const boot = document.getElementById('boot');
   if (boot) {
     boot.innerHTML = '<span>' + message + '</span>';
@@ -46,32 +52,67 @@ try {
 }
 renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
 renderer.setSize(innerWidth, innerHeight);
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = !LITE;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// 整体调色：ACES 压缩高光（天光/白墙不再一片死白），暗部更实；曝光补一点，别整体压暗。
+// HUD 类的 3D 元素（天空穹顶、名牌、选中环）都标了 toneMapped:false，不受这里影响。
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
 $('app').appendChild(renderer.domElement);
 const canvas = renderer.domElement;
 
-// GPU 重置/切后台回来时，WebGL 上下文可能丢；不处理就是画面永久冻结。
-canvas.addEventListener('webglcontextlost', (e) => {
-  e.preventDefault();
-  const b = document.getElementById('banner');
-  if (b) { b.textContent = '3D 渲染中断，正在尝试恢复…'; b.classList.add('show'); }
-});
-canvas.addEventListener('webglcontextrestored', () => location.reload());
+// 首屏像素载入动画（js/loading.js）：mount 接管 #boot 里的 #ld-canvas；进度由 models.js 按模型到位数推进
+const load = (() => {
+  try { return mountLoading(); } catch (e) { console.warn('[loading] 载入动画没启动', e); return null; }
+})();
+try { load?.set(0.08); } catch { /* 纯装饰 */ }
 
-const world = buildScene(renderer);
+const world = buildScene(renderer, { lite: LITE, calm: CALM });
 const { scene, camera } = world;
+// ---------- 后处理 ----------
+// 自研管线（post.js）：线性 HDR → bloom → ACES → 分级/暗角/颗粒。失败时退回直出，不影响可玩性。
+const post = (() => {
+  if (new URLSearchParams(location.search).get('post') === '0') return null;   // 调试/验收可关
+  try {
+    const p = createPost(renderer, {
+      tone: {
+        exposure: 1.0,
+        bloom: LITE ? 0 : 0.22,
+        saturation: 1.0,
+        contrast: 1.0,
+        vignette: 0.24,
+        grain: LITE ? 0 : 0.008,
+      },
+    });
+    renderer.toneMapping = THREE.NoToneMapping;   // 色调映射挪到合成 pass 里做
+    return p;
+  } catch (e) {
+    console.warn('[post] 后处理没启动，退回直出', e);
+    return null;
+  }
+})();
 
 // 光照预设：?light=dusk 直接进黄昏；按 L 在「白天 / 黄昏」之间切（纯观感，不影响任何判定）
 let lightMode = new URLSearchParams(location.search).get('light') === 'dusk' ? 'dusk' : 'day';
 world.setLighting(lightMode);
 
-const feathers = new Feathers(scene);   // 被啄掉毛的羽毛粒子池
-const dust = new Dust(scene);           // 扇翅 / 落地扬尘
+const feathers = new Feathers(scene, { calm: CALM });   // 被啄掉毛的羽毛粒子池（减弱动效时不建池）
+const dust = new Dust(scene, { calm: CALM });           // 扇翅 / 落地扬尘
 const sfx = new Sfx();                  // WebAudio 合成音效（首次点击/按键时才启动）
 
 const farm = new Farm();
 const hud = new Hud(farm);
+// 图形上下文丢失/恢复：three 自己会 preventDefault，并在恢复后重建 GL 状态；但它只往控制台
+// 打一行英文，页面在这几秒里是一张定格画面 —— 补一条播报，恢复后把帧时钟拨正（别把丢失的
+// 时间算成一帧 dt）。移动端切后台 / GPU reset / 驱动 TDR 都会走这里。
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  hud.banner('图形上下文丢失，正在恢复…', 6000);
+}, false);
+canvas.addEventListener('webglcontextrestored', () => {
+  lastT = performance.now();
+  hud.banner('图形已恢复', 1800);
+}, false);
 // 管理后台入口：前端不假设「这站一定挂在 monitor hub 上」—— 探测一次同域 /admin，
 // 404 就把它藏掉（挂到没有后台的站点上时别给人一个死链）；403/401 说明后台在、只是不让进，照常显示。
 // 哪吒的后台是 /dashboard（且可能不在农场这个域名下），没有可对应的同源入口 → 直接藏掉。
@@ -145,7 +186,10 @@ hud.updateBoard([{ id: 'me', name: `${myName}（玩家）`, score: 0, me: true }
 syncPlayerPlate();
 
 // ---------- 相机 ----------
-let camYaw = Math.PI, camPitch = 0.42, camDist = 5;
+let camYaw = DEFAULT_YAW, camPitch = 0.33;   // 默认俯角低一点：多露一点天空
+// 竖屏手机横向视场窄：机位拉远一点，近处的鸡才不会一只名牌糊满屏。
+const PORTRAIT = innerWidth / innerHeight < 0.85;
+let camDist = PORTRAIT ? 8.6 : 6.8;   // 默认视角拉远：主角与农场道具同框，不再贴脸
 const camTarget = new THREE.Vector3();
 const _camWant = new THREE.Vector3();
 let camDistCur = camDist;          // 实际机位距离（遇到障碍会被推近，松开再慢慢拉回）
@@ -158,13 +202,17 @@ let camBlockers = [];              // 相机遮挡盒：[minx,miny,minz,maxx,max
 // 太大的网格（地面、天空、合并后的树）跳过，那些由 boxObstacles 兜底；太矮的（围栏）两边都不算。
 function rebuildCamBlockers() {
   camBlockers = [];
+  // 必须在量包围盒前刷新世界矩阵：模型刚 add 进来时 matrixWorld 还是局部坐标，
+  // 量出来的盒子会落在原点附近，镜头扫不到 → 模型不淡出、反而被旧碰撞盒拉近。
+  scene.updateMatrixWorld(true);
   const bb = new THREE.Box3(), sz = new THREE.Vector3();
+  // 同一个模型的所有网格合成一个包围盒：鸡舍是一面墙一个 mesh，按单面墙去判定会漏掉
+  // 整栋房子的中心，最后只剩碰撞盒（root=null）把镜头拉近 —— 就是这个主题以前会“缩放”的原因。
+  const roots = new Map();
   scene.traverse((o) => {
     if (!o.isMesh || !o.geometry || !o.visible) return;
     if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
     o.geometry.boundingBox.getSize(sz);
-    // 只认"够高够宽"的：木桶/木箱/干草卷这类小件不进列表 —— 走过它们时镜头会被反复推拉，
-    // 而它们本身挡住镜头也不明显（相机在 2~4m 高）。地面/天空（超大网格）也跳过。
     if (sz.y < 1.7 || sz.x > 30 || sz.z > 30) return;
     if (Math.max(sz.x, sz.z) < 1.2) return;
     bb.setFromObject(o);
@@ -172,17 +220,14 @@ function rebuildCamBlockers() {
     // 所以整组一起淡。根 = scene 的直接子节点。
     let root = o;
     while (root.parent && root.parent !== scene) root = root.parent;
-    camBlockers.push([bb.min.x, bb.min.y, bb.min.z, bb.max.x, bb.max.y, bb.max.z, root]);
+    if (root === scene) return;            // 合批网格/围栏没有可淡出的根：不拉镜头，也不淡整个场景
+    if (!roots.has(root)) roots.set(root, new THREE.Box3());
+    bb.setFromObject(o);
+    roots.get(root).union(bb);
   });
-  // 碰撞盒只补"没被任何模型盒覆盖"的部分：鸡舍/草料棚这些既有模型盒又有碰撞盒，
-  // 两份都留的话离得稍近的那份会抢到命中，`root=null` 就退化成"拉近镜头"——正是要避免的那种跳。
-  for (const o of world.boxObstacles) {
-    if (o.h < 1.2) continue;
-    const covered = camBlockers.some((b) => b[6]
-      && o.x > b[0] - 0.4 && o.x < b[3] + 0.4 && o.z > b[2] - 0.4 && o.z < b[5] + 0.4);
-    if (covered) continue;
-    const gy = groundHeight(o.x, o.z);
-    camBlockers.push([o.x - o.hx, gy - 0.2, o.z - o.hz, o.x + o.hx, gy + o.h, o.z + o.hz, null]);
+  for (const [root, box] of roots) {
+    if (box.max.y - box.min.y < 1.2) continue;
+    camBlockers.push([box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z, root]);
   }
 }
 
@@ -221,7 +266,13 @@ function updateFades(dt, keep) {
       m.material.depthWrite = e.now > 0.98;
     }
     if (e.now === 1 && e.want === 1) {
-      for (const [m, orig] of e.orig) m.material = orig;   // 恢复原材质（不留下半透明状态）
+      for (const [m, orig] of e.orig) {
+        // 恢复原材质，并**释放这次 clone 的副本**：以前只把引用换回去，
+        // clone 出来的材质没人再引用却一直留在显存里 —— 每次「挡住→走开」再多一份。
+        const clone = m.material;
+        m.material = orig;
+        clone?.dispose?.();
+      }
       _faded.delete(root);
     }
   }
@@ -233,18 +284,43 @@ let camHitRoot = null;             // 这一帧挡在镜头前的那个"根"（�
 function camSweep(ox, oy, oz, dx, dy, dz) {
   let tmin = 1;
   camHitRoot = null;
+  // ★ 零分配：以前每个遮挡盒在循环里 new 3 个数组（p/d/mn/mx），
+  //   camBlockers 有几十项时每帧 100+ 个短命数组（60fps ≈ 1 万/秒），手机上制造持续 GC 抖动。
+  //   p/d 与循环无关（进来就算好）；mn/mx 只是盒子的四个角 + 余量，直接用标量。
   for (const b of camBlockers) {
-    const p = [ox, oy, oz], d = [dx, dy, dz];
-    const mn = [b[0] - 0.22, b[1], b[2] - 0.22];
-    const mx = [b[3] + 0.22, b[4] + 0.25, b[5] + 0.22];   // 屋顶边缘给一点余量
+    const mnx = b[0] - 0.22, mny = b[1], mnz = b[2] - 0.22;
+    const mxx = b[3] + 0.22, mxy = b[4] + 0.25, mxz = b[5] + 0.22;   // 屋顶边缘给一点余量
     let t0 = 0, t1 = 1, ok = true;
-    for (let i = 0; i < 3; i++) {
-      if (Math.abs(d[i]) < 1e-6) { if (p[i] < mn[i] || p[i] > mx[i]) { ok = false; break; } continue; }
-      let a = (mn[i] - p[i]) / d[i], b2 = (mx[i] - p[i]) / d[i];
+    // x
+    if (Math.abs(dx) < 1e-6) { if (ox < mnx || ox > mxx) ok = false; }
+    else {
+      let a = (mnx - ox) / dx, b2 = (mxx - ox) / dx;
       if (a > b2) { const t = a; a = b2; b2 = t; }
       if (a > t0) t0 = a;
       if (b2 < t1) t1 = b2;
-      if (t0 > t1) { ok = false; break; }
+      if (t0 > t1) ok = false;
+    }
+    // y
+    if (ok) {
+      if (Math.abs(dy) < 1e-6) { if (oy < mny || oy > mxy) ok = false; }
+      else {
+        let a = (mny - oy) / dy, b2 = (mxy - oy) / dy;
+        if (a > b2) { const t = a; a = b2; b2 = t; }
+        if (a > t0) t0 = a;
+        if (b2 < t1) t1 = b2;
+        if (t0 > t1) ok = false;
+      }
+    }
+    // z
+    if (ok) {
+      if (Math.abs(dz) < 1e-6) { if (oz < mnz || oz > mxz) ok = false; }
+      else {
+        let a = (mnz - oz) / dz, b2 = (mxz - oz) / dz;
+        if (a > b2) { const t = a; a = b2; b2 = t; }
+        if (a > t0) t0 = a;
+        if (b2 < t1) t1 = b2;
+        if (t0 > t1) ok = false;
+      }
     }
     if (ok && t0 > 0.02 && t0 < tmin) { tmin = t0; camHitRoot = b[6] || null; }
   }
@@ -268,13 +344,26 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Tab') { e.preventDefault(); hud.toggleProbes(); }
   // ⚠ 面板开着时不要先写 keys：以前 keys[e.code]=true 在 return 之前，WASD 会在面板
   //   背后继续移动；开面板时按下的键也不会被后续 keyup 清掉（子代理复审）。
+  // ★ 但「焦点在控件上」时要放行 Space/Enter：否则面板里的按钮（关闭、卡片、后台链接）
+  //   用空格激活不了 —— 浏览器靠 keydown 未被取消来决定要不要发 click。
+  const onCtlEarly = e.target instanceof Element
+    && !!e.target.closest('button, a[href], input, select, textarea, [role="button"], [contenteditable]');
   if (hud.probesOpen && e.code !== 'KeyM') {
-    if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+    if (!(onCtlEarly && e.code === 'Space') && (e.code === 'Space' || e.code.startsWith('Arrow'))) e.preventDefault();
     return;
   }
+  // 焦点是否在真正的交互控件上（按钮/链接/输入框…）。
+  // ★ Chrome 的按钮空格激活发生在 keyup 且依赖 keydown 未被取消：
+  //   全局 preventDefault 会让「Tab 到按钮 → 按空格」完全没反应；
+  //   反过来，焦点在按钮上时把 Space 记成「跳」又会让角色跟着起跳。
+  //   所以判断要放在**写 keys 之前**（以前写在后面，keys['Space'] 已经置 true 了）。
+  const onCtl = e.target instanceof Element
+    && !!e.target.closest('button, a[href], input, select, textarea, [role="button"], [contenteditable]');
+  if (onCtl && e.code === 'Space') return;          // 交给按钮：不记录、不 preventDefault
   keys[e.code] = true;
-  // 空格/方向键的默认行为压掉：点过 🖥 之后焦点还在按钮上，空格会在 keyup 补一次 click（把面板关掉）
+  // 空格/方向键的默认行为压掉：游戏里空格是跳、方向键是走，不能滚动页面。
   if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+  // M（静音）/ F（啄击）/ L（光照）与焦点无关，照旧
   if (e.code === 'KeyM') hud.banner(sfx.toggleMute() ? '🔇 已静音' : '🔊 声音开启', 900);
   if (e.code === 'KeyF') doPeck();
   if (e.code === 'KeyL') {
@@ -509,7 +598,7 @@ function tapSelect(cx, cy) {
 // 选中反馈：脚下一圈金环扩散淡出
 const selRing = new THREE.Mesh(
   new THREE.RingGeometry(0.55, 0.78, 30),
-  new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }),
+  new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
 );
 selRing.rotation.x = -Math.PI / 2;
 selRing.visible = false;
@@ -932,12 +1021,58 @@ function separateEntities() {
   }
 }
 
+// 名牌管理：按到相机的距离排序，只让最近 K 张显示（玩家自己的永远显示），
+// 远/近都做淡出，切换时用 dt 平滑 —— 鸡群扎堆时不会叠成一面墙。
+const _plateList = [];     // 复用数组：每帧不分配新对象
+function updatePlates(dt) {
+  _plateList.length = 0;
+  for (const npc of npcs.values()) {
+    const ch = npc.chicken;
+    if (!ch || !ch.sprite) continue;
+    _plateList.push({ s: ch.sprite, d: camera.position.distanceTo(ch.group.position) });
+  }
+  if (playerChicken && playerChicken.sprite) _plateList.push({ s: playerChicken.sprite, d: -1 });
+  _plateList.sort((a, b) => a.d - b.d);
+  const K = isTouch ? 3 : 5;          // 只留最近几张，桌面 5 / 手机 3
+  const ease = Math.min(1, dt * 9);
+  for (let i = 0; i < _plateList.length; i++) {
+    const { s, d } = _plateList[i];
+    const far = d < 0 ? 1 : d <= 24 ? 1 : d >= 38 ? 0 : 1 - (d - 24) / 14;
+    const near = d < 0 ? 1 : Math.max(0, Math.min(1, (d - 2.2) / 1.6));
+    const rank = d < 0 || i < K ? 1 : 0;
+    const want = Math.min(far, near, rank);
+    const m = s.material;
+    const o = m.opacity + (want - m.opacity) * ease;
+    m.opacity = o;
+    s.visible = o > 0.02;
+  }
+}
+
+
 // ---------- 主循环 ----------
 // 状态位（与 server/farm_server.py、js/chicken.js 三处必须一致）：DEAD 1 / PECK 2 / RUN 4 / FLAP 8 / PREEN 16
 const ST_FLEE = 32, ST_FIGHT = 64;
 let lastT = performance.now(), hudT = 0, peckCd = 0, wingCd = 0, netT = 0;
+let paused = false;                    // 切到探针列表 / 详情时暂停 3D 这一帧（数据轮询不受影响）
+let tickErrAt = 0;
+/** 主循环的异常边界：tickBody 末尾才 requestAnimationFrame，**一次异常就永久停帧**
+ *  （3D 不动 + HUD 不再刷新，用户只看到一屏死画面）。坏数据/单帧计算错误兜住就行，
+ *  限流打日志、继续下一帧，别让整页陪葬（2026-11-17 审查 M2）。 */
 function tick(now) {
   try {
+    tickBody(now);
+  } catch (e) {
+    if (now - tickErrAt > 5000) {
+      tickErrAt = now;
+      console.error('[farm] 一帧出错（已跳过，继续运行）：', e);
+    }
+    requestAnimationFrame(tick);
+  }
+}
+function tickBody(now) {
+  // 路由切到 /nodes 时停掉 3D 这一帧（数据轮询在 Farm 自己的定时器里，不受影响）。
+  // 不暂停的话，列表页背后还在跑满帧渲染，手机发热/耗电都白花。
+  if (paused) { lastT = now; requestAnimationFrame(tick); return; }
   const dt = Math.min(0.05, (now - lastT) / 1000);
   lastT = now;
   peckCd = Math.max(0, peckCd - dt);
@@ -1007,6 +1142,9 @@ function tick(now) {
   playerChicken.update(dt, mag > 0.05 && player.koT <= 0, running, player.pos.y > gh + 0.05);
 
   // ---- NPC ----
+  // ⚠ 回收循环必须在 solo.update() **之后**：以前它在前面，solo.update 某一帧抛错
+  //   → _seenAt 不刷新 → 下一帧全场本地鸡被 dispose，要等下一轮 farm.onChange（最长 6s+）才重建。
+  //   （tick 外层虽然兜住了异常，但那只是「不停帧」，不代表这里的状态是自洽的。）
   for (const npc of npcs.values()) {
     npc.update(dt, player);                       // 服务端权威：只走快照插值那条路
     // 逃窜的鸡脚后跟拖一串土（一眼看得出它是在"撒腿跑"，而不是照常散步）
@@ -1017,32 +1155,33 @@ function tick(now) {
         dust.puff(_tmpV.set(npc.pos.x, npc.pos.y + 0.05, npc.pos.z), 2, 0.6);
       }
     }
-    // 服务端连续 3 秒不再下发这只鸡 → 它已经不在名单里了，收掉模型
-    if (npc._seenAt && performance.now() - npc._seenAt > 3000) { npc.dispose(scene); npcs.delete(npc.id); }
+  }
+
+  // 收掉「服务端连续 3 秒不再下发」的鸡 —— 放在 solo.update 之后，避免它抛错时整场被回收。
+  // 边遍历边删 Map 是安全的（规范：删除当前项不会影响后续迭代），不必先复制一份数组
+  // （以前 [...npcs.values()] 每帧分配一个新数组，白白制造 GC 压力）。
+  for (const [id, npc] of npcs) {
+    if (npc._seenAt && performance.now() - npc._seenAt > 3000) { npc.dispose(scene); npcs.delete(id); }
   }
 
   // ---- 实体间软分离：玩家 / 鸡 / 其他玩家不许叠在一起 ----
   separateEntities();
 
-  // ---- 名牌远处淡出：鸡群扎堆时不再糊住半个屏幕 ----
-  for (const npc of npcs.values()) {
-    const s = npc.chicken.sprite;
-    if (!s) continue;
-    const d = camera.position.distanceTo(npc.chicken.group.position);
-    const o = d <= 24 ? 1 : d >= 38 ? 0 : 1 - (d - 24) / 14;
-    if (Math.abs(s.material.opacity - o) > 0.01) {
-      s.material.opacity = o;
-      s.visible = o > 0.02;
-    }
-  }
+  // ---- 名牌管理：只给最近的 K 只鸡亮名牌 + 远近淡出 ----
+  // 以前每只鸡都挂一张 380×170 的卡，四五只凑在一起就叠成一面墙、把玩家糊住；
+  // 现在按到相机的距离排序，只有最近 K 张可见（玩家自己的永远可见），并做平滑淡入淡出。
+  updatePlates(dt);
 
   // ---- 相机：参考站的手感（距离默认 5，目标点抬到胸口高度，机位不穿地） ----
   camTarget.lerp(
     _camWant.set(player.pos.x, player.pos.y + 0.9, player.pos.z),
     Math.min(1, dt * 14),
   );
-  // 模型换装完成后（__pfSwapMs 变了）重量一次遮挡体：之前量到的是自建旧道具，尺寸对不上
-  const _stamp = window.__pfSwapMs || 0;
+  // 模型换装完成后（__pfSwapMs 变了）重量一次遮挡体：之前量到的是自建旧道具，尺寸对不上。
+  // ★ 狗是**异步**加载的（dog.js 的 loadModel 晚于 decorate 结束），它永远不会进入这张表 ——
+  //   以前只看 __pfSwapMs 一个时间戳。现在同时看 __pfModels（每换上一个模型都会 +1，
+  //   狗的 loadModel 也会 +1），任何后到的模型都能触发一次重建。
+  const _stamp = `${window.__pfSwapMs || 0}:${window.__pfModels || 0}`;
   if (_stamp !== camBoxStamp) { camBoxStamp = _stamp; rebuildCamBlockers(); }
   const cd = camDist + (player.pos.y - gh > 0.05 ? (player.pos.y - gh) * 0.5 : 0);
   // 方向向量（与下面旧写法一致：camTarget 指向机位）
@@ -1054,23 +1193,18 @@ function tick(now) {
   const _dy0 = Math.sin(camPitch);
   const _dz0 = -Math.cos(camYaw) * Math.cos(camPitch);
   const _t = camSweep(camTarget.x, camTarget.y, camTarget.z, _dx0 * cd, _dy0 * cd, _dz0 * cd);
-  const _hitRoot = camHitRoot;
-  let _wantCd = cd;
-  let _fadeRoot = null;
-  if (_t < 1 && _t * cd < cd * 0.88) {          // 只是擦到边（12% 死区）就当没挡
-    if (_hitRoot) _fadeRoot = _hitRoot;          // 能单独淡出的模型 → 不动机位，只淡它
-    else _wantCd = Math.max(1.1, _t * cd - 0.3); // 合批网格/围栏 → 只能轻轻拉近
-  }
-  const _maxStep = dt * (_wantCd < camDistCur ? 4 : 3);
-  camDistCur += Math.max(-_maxStep, Math.min(_maxStep, _wantCd - camDistCur));
+  // 只做淡出，不改机位距离：碰到模型时模型变半透明，镜头完全不动。
+  // （以前的实现会在没有可淡出根时把机位拉近，玩家贴着鸡舍走就会突然被怼到墙里。）
+  const _fadeRoot = _t < 1 ? camHitRoot : null;
   if (_fadeRoot) fadeRoot(_fadeRoot, FADE_MIN);
   updateFades(dt, _fadeRoot);
   camPitchEff = camPitch;
+  camDistCur = cd;                    // 机位距离固定，不再因遮挡缩放
   const _pdx = _dx0; const _pdy = _dy0; const _pdz = _dz0;
   camera.position.set(
-    camTarget.x + _pdx * camDistCur,
-    camTarget.y + _pdy * camDistCur,
-    camTarget.z + _pdz * camDistCur,
+    camTarget.x + _pdx * cd,
+    camTarget.y + _pdy * cd,
+    camTarget.z + _pdz * cd,
   );
   if (camera.position.y < 0.35) camera.position.y = 0.35;
   camera.lookAt(camTarget);
@@ -1133,30 +1267,28 @@ function tick(now) {
 
   feathers.update(dt);
   dust.update(dt);
-  world.update(dt, player.pos);   // 云飘 / 风车水车转 / 栅栏门开合（纯装饰，不影响逻辑）
-  renderer.render(scene, camera);
+  world.update(dt, player.pos);   // 云飘 / 风车水车转 / 大门开合（纯装饰，不影响逻辑）
+  if (post) post.render(scene, camera, dt);
+  else renderer.render(scene, camera);
   requestAnimationFrame(tick);
-  } catch (e) {
-    // 单帧异常不能让整个 rAF 链停住（否则页面永远定格、连错误提示都不再更新）。
-    // 只提示一次，避免每帧刷屏；下一帧继续尝试。
-    if (!window.__cpTickErr) {
-      window.__cpTickErr = true;
-      const b = document.getElementById('banner');
-      if (b) { b.textContent = '渲染出现异常，已跳过该帧（详情见控制台）'; b.classList.add('show'); }
-      console.error('[cyber-probe] tick 异常：', e);
-    }
-    requestAnimationFrame(tick);
-  }
 }
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
+  // ★ 跟着窗口刷新 pixelRatio / 阴影贴图档位：从 2x 屏拖到 1x 屏（或反之）时
+  //   以前一直按启动时的 dpr 渲染 —— 1x 屏幕上白渲 4 倍像素，手机转横屏仍是窄屏的 1024² 阴影。
+  renderer.setPixelRatio(LITE ? 1 : Math.min(2, devicePixelRatio || 1));
   renderer.setSize(innerWidth, innerHeight);
+  // 关掉阴影的档位没有阴影贴图要换：不调 world.resize，省掉一次 mapSize 变更与纹理释放
+  if (!LITE) world.resize(innerWidth < 760 ? 1024 : 2048);
+  post?.resize(renderer.domElement.width, renderer.domElement.height);
 });
 
 // ---------- 操作说明（底部中置一条，桌面/手机文案不同）----------
 // 不拦遮罩：打开就进场地（数据在后台读，读不到会在底部提示）。
+// 注意：HUD 的「什么时候可见」由 CSS 的 body.ready 控制（见 style.css 的 #hud），
+// 不在这里 —— 这里只是清掉可能残留的 .hidden，别让它变成第二个开关。
 $('hud').classList.remove('hidden');
 const HINT_DESKTOP = "<b>Esc</b> 释放鼠标 <i>·</i> <b>WASD</b> 移动 <i>·</i> <b>Shift</b> 疾跑 <i>·</i> <b>空格</b> 跳 <i>·</i> <b>左键</b> 啄 <i>·</i> <b>右键</b> 扇翅 <i>·</i> <b>滚轮</b> 缩放 <i>·</i> <b>L</b> 光照 <i>·</i> <b>M</b> 静音 <i>·</i> <b>Tab</b> 探针";
 const HINT_TOUCH = "<b>左摇杆</b> 走路 <i>·</i> <b>拖动</b> 转视角 <i>·</i> <b>轻点鸡</b> 看数据 <i>·</i> <b>双指</b> 缩放 <i>·</i> <b>🖥</b> 探针";
@@ -1172,17 +1304,38 @@ setTimeout(() => { if (net.mode !== 'online') net.connect(); }, 1200);
 // 精细低模装饰：首帧之后再拉（不拖慢首屏）；?nomodels 可关掉做 A/B 对照。
 // 拉不到就保留 world.js 里的自建道具，静默降级。
 // ---- 首屏：精细模型到位前不显示 3D 画布（用户要求：不要先看到自建道具再被替换）----
-// 画布 opacity 在 style.css 里默认 0；模型换完（或兜底超时）再淡入，期间显示 #boot 的等待条。
-// 模型模块从 index.html 的 prewarm.js 起就在下载，所以正常情况下这段等待只有几百毫秒（有缓存时几乎为零）。
+// 画布 opacity 在 style.css 里默认 0；模型换完（或兜底超时）再淡入，期间显示 #boot 的像素载入动画。
+// 模型在 models.js 被 import 时就开始下载（早于 buildScene），所以正常情况下这段等待只有几百毫秒（有缓存时几乎为零）。
 const bootEl = $('boot');
 let canvasShown = false;
 const showWorld = () => {
   if (canvasShown) return;
   canvasShown = true;
-  canvas.style.opacity = '1';
   if (bootEl) {
-    bootEl.classList.add('done');
-    setTimeout(() => bootEl.remove(), 420);
+    // 先用载入动画把 100% 那段演完（同步进度、撒羽毛、小鸡蹦），它回调里再淡出幕布
+    const doReveal = () => {
+      clearTimeout(fallback);
+      canvas.style.opacity = '1';
+      bootEl.classList.add('done');
+      // ★ HUD（统计卡 / 啄倒榜 / 血量卡 / 底部提示）现在默认不可见，必须在这一刻放开，
+      //   否则幕布淡出后访客会看到一片空农场，没有任何读数与入口。
+      //   放在这里而不是更早：载入期间那块像素动画要独占画面。
+      document.body.classList.add('ready');
+      if (LITE) hud.banner('省流量模式：已关闭阴影与装饰模型', 3400);
+      // ★ 揭幕后显式释放载入动画：resize 监听、pointerdown 监听、闭包里的 4 个 Path2D
+      //   + 池子（约 1.7 MB）都会一直挂在 window 上 —— 幕布元素被 remove 了也照样活着。
+      //   以前只 remove 元素、不调 dispose，每次转屏都会往已摘除的 canvas 重绘一轮。
+      try { window.__NIWATORI_LOAD__?.dispose?.(); } catch { /* 老版本/没挂上 */ }
+      setTimeout(() => bootEl.remove(), 420);
+    };
+    // 动画异常 / 回调没触发时别把访客困在幕布上（有上限，不是「到点就撤」）
+    const fallback = setTimeout(doReveal, 3200);
+    if (window.__NIWATORI_LOAD__) window.__NIWATORI_LOAD__.done(doReveal);
+    else doReveal();
+  } else {
+    canvas.style.opacity = '1';
+    // 没有 #boot（主题文件被裁剪/老缓存）时也要放开 HUD，否则只剩一个空农场
+    document.body.classList.add('ready');
   }
 };
 if (new URLSearchParams(location.search).has('nomodels')) {

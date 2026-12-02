@@ -29,6 +29,8 @@ cyber-probe 是一个 **自托管的 3D 探针主题**：它不生产监控数�
 - **网站鸡** = 一个 ping 任务或服务监控：平均延迟、最好／最差节点、丢包。
 - **暴躁鸡** = CPU／内存超阈值或网络最差的机器，会主动啄人；大白鹅有领地意识。
 - **多人同场** = 服务端裁定战斗，客户端算移动；有啄倒榜、在线统计、手机摇杆。
+- **四季与光照** = 草色、地面、作物、落叶／南瓜、雪顶／结冰池塘跟着季节走；白天／黄昏两套光照。
+- **首屏** = 像素动画里的鸡舍按**真实模型下载进度**一层层搭起来，100% 才揭幕。
 
 安装器会自动识别后端与反代，生成配置、部署静态站和联机服、补 WebSocket 反代并探活。
 改过监控任务后，重跑一次 `install` 就能刷新名单。
@@ -81,6 +83,20 @@ sudo bash cyber-probe.run install --source nezha  --hub-port 8008
 
 手机端有虚拟摇杆和啄／跳／跑按钮。点任意一只鸡、或按 `Tab` 点卡片，都能看它的详情；
 站点有后台时，面板里的 ⚙ 会指向 `/admin`。
+
+## 画面
+
+- **后处理**：HDR 缓冲 → 轻 bloom → ACES → 色彩分级 / 暗角 / 颗粒 → 深度 AO + 风格化描边。
+  失败会自动退回直出，不影响可玩性；`?post=0` 可整条关掉。
+- **四季**：草色、地面、作物、秋天落叶与南瓜、冬天雪顶与结冰池塘、春天花灌木与花瓣、
+  冬天飘雪 / 春天花瓣 / 秋天落叶（减弱动效时静止）。默认「秋」；后台/网址可改：
+  - 网址参数：`?season=spring|summer|autumn|winter`（临时覆盖，调试/截图用）；
+  - 站点默认：`js/site-options.js` 的 `season`（`autumn` 默认 / `auto` 按访客本地月份 / 四选一）。
+- **加载页**：像素农场按真实模型下载进度搭鸡舍（`js/loading.js`，纯 Canvas，先于 three.js 启动）。
+- **省流量 / 减弱动效**：`?lite=1`（或浏览器 Save-Data）→ DPR 锁 1、关阴影、跳过纯装饰模型；
+  系统开了 `prefers-reduced-motion` → 停掉羽毛/扬尘/鸭子/蝴蝶/鸟/云/风车等装饰动效。
+- **模型**：随包不发模型本体，安装时下载到 `vendor/models/`；加载后统一转 Lambert + 暖色 tint，
+  和自建道具同一套光照语言；冬天给模型朝上的面盖雪。
 
 ## 配置
 
@@ -141,12 +157,15 @@ bash tools/ci.sh --with-browser      # 没有 MOCK_UPSTREAM 时用 fixtures 跑�
 ```
 
 联机调试：`http://127.0.0.1:8899/chicken/?debug&nomodels&ws=ws://127.0.0.1:28910`。  
-`?debug` 会把状态挂到 `window.__farm`。
+`?debug` 会把状态挂到 `window.__farm`。常用调试参数：`?nomodels`（不加载精细模型）、
+`?post=0`（关后处理）、`?lite=1`（省流量档）、`?season=spring|summer|autumn|winter`（固定季节）、
+`?light=dusk`（直接进黄昏）。
 
 ## 目录结构
 
 ```text
-js/        前端：3D 场景、数据层、HUD、小鸡／鹅／狗
+js/        前端：3D 场景、数据层、HUD、小鸡／鹅／狗／鸭（post.js 后处理、season.js 四季、
+           weather.js 季节粒子、prefs.js 省流量/减弱动效、loading.js 像素载入页）
 server/    联机服（Python asyncio）与协议自测
 tools/     安装器、配置生成、反代补丁、测试门禁
 mock/      本地 fixtures 与 Komari／哪吒 mock

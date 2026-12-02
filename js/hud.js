@@ -1,8 +1,9 @@
 // HUD：顶栏、啄倒榜、播报、自身状态、详情抽屉（纯 canvas 画图，不引图表库）
 import { fmtBytes, fmtRate, fmtPct, fmtUptime, fmtAgoSec, seenAgo, shortCpu, CONF } from './data.js';
 import { PROBES } from './config.js';
-import { GOOSE } from './goose.js';
-import { DOG } from './dog.js';
+// 数值表走 creatures.js 而不是 goose.js / dog.js：那两个模块要建 3D 模型、会拖进 three，
+// 而 HUD（以及无 3D 的列表降级）只需要几个数字。
+import { GOOSE, DOG } from './creatures.js';
 
 const $ = (id) => document.getElementById(id);
 const PALETTE = ['#63b6ff', '#7ddc6a', '#ffd166', '#ff8f6b', '#c792ea', '#4dd0e1', '#f06292', '#aed581', '#fff176'];
@@ -15,8 +16,15 @@ export class Hud {
     this.hot = $('hot');
     // 右上啄倒榜 + 左下自身卡片（行数据由 main.js 从快照 ps/ns 里算好再喂进来）
     this.boardEl = $('board'); this.boardTitle = $('board-title'); this.boardRows = $('board-rows');
+    this.boardToggle = $('board-toggle');
     this.meName = $('me-name'); this.hpfill = $('hpfill'); this.scoreEl = $('score');
-    this.boardEl.addEventListener('click', () => { this.collapsed = !this.collapsed; this.renderBoard(true); });
+    const toggleBoard = () => { this.collapsed = !this.collapsed; this.renderBoard(true); };
+    // 只让标题那个按钮响应：容器不再是 role=button（那会把榜内每行呈现化，读屏读不到内容）
+    this.boardToggle?.addEventListener('click', toggleBoard);
+    this.boardEl.addEventListener('click', (e) => {
+      // 点卡片空白处也能收合（保持原来的手感），但不重复响应按钮本身
+      if (e.target !== this.boardToggle && !this.boardToggle?.contains(e.target)) toggleBoard();
+    });
     this.feedEl = $('feed'); this.bannerEl = $('banner');
     this.errbar = $('errbar');
     // 探针列表悬浮层：列表 + 服务器详情 + 管理后台入口都在这一个面板里（右侧详情抽屉已删）
@@ -28,6 +36,17 @@ export class Hud {
     this._plistSig = '';
     this._detailToken = 0;
     this._detailReq = 0;          // 详情内档位/页签请求的序号：后发先至不能覆盖新结果
+    this._detailAc = null;        // 详情请求的取消器（换节点/换档/关面板/切后台都真取消）
+    this._detailAborted = false;  // 详情在切后台时被打断 → 回到前台自动重试
+    this._detailTarget = null;    // 当前详情目标（重试用）
+    // 切回前台：重画图表 + 把被打断的详情自动补上（farm.resume 只刷新节点列表，不碰详情）
+    addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      if (this._detailAborted && this.view === 'detail' && this._detailTarget) {
+        this._detailAborted = false;
+        this.showDetail(this._detailTarget, { keepRange: true });
+      }
+    });
     $('btn-probes')?.addEventListener('click', () => this.toggleProbes());
     this.plistBack?.addEventListener('click', () => this.backToList());
     $('plist-close')?.addEventListener('click', () => this.hideProbes());
@@ -76,6 +95,7 @@ export class Hud {
     this.probesOpen = true;
     this.view = 'list';
     this._detailToken++;               // 让在途的详情渲染作废
+    this._detailAc?.abort(); this._detailAc = null;
     this.plist.classList.remove('is-detail');
     this.plist.classList.remove('hidden');
     this.plistBody.classList.remove('hidden');
@@ -85,6 +105,9 @@ export class Hud {
     this.plistTitle.textContent = '🖥 探针列表';
     this._plistSig = '';
     this.renderProbes(true);
+    // 读屏/键盘用户：打开时把焦点移进面板（Tab 仍是站长定的「直接开关」，这里不改语义）
+    $('btn-probes')?.setAttribute('aria-expanded', 'true');
+    setTimeout(() => { try { $('plist-close')?.focus({ preventScroll: true }); } catch { /* 老浏览器 */ } }, 0);
     // 指针锁定时点不到按钮，但 Tab 也走这条路 —— 统一解锁
     if (document.pointerLockElement) document.exitPointerLock?.();
   }
@@ -93,8 +116,12 @@ export class Hud {
     this.probesOpen = false;
     this.view = 'list';
     this._detailToken++;
+    this._detailAc?.abort(); this._detailAc = null;
     this.plist.classList.remove('is-detail');
     this.plist.classList.add('hidden');
+    // 关闭后把焦点还给顶栏按钮，别让焦点留在已隐藏的节点里
+    $('btn-probes')?.setAttribute('aria-expanded', 'false');
+    try { $('btn-probes')?.focus({ preventScroll: true }); } catch { /* 老浏览器 */ }
   }
   /** Esc 的语义：详情 → 回列表；列表 → 关面板（Tab 则是直接开关） */
   escProbes() {
@@ -106,6 +133,7 @@ export class Hud {
     if (!this.plist) return;
     this.view = 'list';
     this._detailToken++;
+    this._detailAc?.abort(); this._detailAc = null;
     this.plist.classList.remove('is-detail');
     this.plistDetail.classList.add('hidden');
     this.plistBody.classList.remove('hidden');
@@ -114,20 +142,65 @@ export class Hud {
     this.plistTitle.textContent = '🖥 探针列表';
     this._plistSig = '';               // 回列表按最新数据重画
     this.renderProbes(true);
+    // 焦点回到刚才点开的那张卡（卡片是按 id 重画的，能找回同一个节点）
+    if (this._lastNodeId != null) {
+      const card = this.plistBody?.querySelector(`.pcard[data-id="${Number(this._lastNodeId)}"]`);
+      if (card) setTimeout(() => { try { card.focus({ preventScroll: true }); } catch { /* 老浏览器 */ } }, 0);
+    }
   }
-  /** 重画列表。数据每 6 秒一轮，所以只在数值真变了才重建（并保住滚动位置）。 */
+  /** 重画列表。数据每 6 秒一轮，所以只在「屏幕上显示的字真变了」才重建（并保住滚动位置与焦点）。 */
   renderProbes(force = false) {
     if (!this.plist || !this.probesOpen) return;
     const f = this.farm;
-    // 顺序跟后台一致（hub 的 sort，其次 id）
-    const nodes = f.nodes.slice().sort((a, b) => (Number(a.sort) || 0) - (Number(b.sort) || 0) || a.id - b.id);
+    // 能正常显示数据的卡片排前面，离线 / 没有指标的卡片统一沉到最后：
+    // 组内仍按 hub 的 sort、其次 id，刷新时不会把同组卡片来回挪。
+    const rank = (n) => (n.online && n.metrics ? 0 : 1);
+    const nodes = f.nodes.slice().sort((a, b) =>
+      rank(a) - rank(b)
+      || (Number(a.sort) || 0) - (Number(b.sort) || 0)
+      || a.id - b.id);
     const netOf = (n) => f.netRowById(n.id);
+    // netCells 内部要遍历全部 farm.probes 并分组排序：每台算两遍（签名 + 渲染）是纯浪费，
+    // 一遍算完存进 Map，两个地方共用。
+    const cellsCache = new Map();
+    const cellsOf = (n) => {
+      let c = cellsCache.get(n.id);
+      if (!c) { c = netCells(n, f); cellsCache.set(n.id, c); }
+      return c;
+    };
+    // ★ 签名只收「显示出来会变的东西，且按显示精度取整」。
+    //   卡片上 CPU/内存/磁盘是整数百分比（toFixed(0)），网速走 fmtRate（1 位小数），
+    //   延迟是 Math.round(avg)。以前直接塞 m.cpu / m.net_rx 的原始浮点值，
+    //   hub 每轮采样都带小数 → 签名每 6 秒必然不同 → 整表重建 → 键盘/读屏用户的焦点每 6 秒被抛回 body。
     const sig = nodes.map((n) => {
-      const m = n.metrics || {}, r = netOf(n);
-      return [n.id, n.online ? 1 : 0, n.name, n.public_remark, n.country, n.os, n.virt,
-        n.cpu_cores, n.cpu_name, n.mem_total, n.disk_total, m.cpu, m.mem_used, m.disk_used,
-        m.net_rx, m.net_tx, m.uptime, n.day_rx, n.day_tx, r && r.avg != null ? Math.round(r.avg) : '',
-        Math.floor((seenAgo(n) ?? -1) / 60)].join(',');   // 离线时长/静态字段变了也要重画
+      const m = n.metrics || {}, r = netOf(n), cells = cellsOf(n);
+      const memTotal = Number(n.mem_total || m.mem_total) || 0;
+      const diskTotal = Number(n.disk_total || m.disk_total) || 0;
+      const live = n.online && !!n.metrics;
+      const pct = (used, total) => (total ? Math.round(Math.min(100, (Number(used) || 0) / total * 100)) : -1);
+      const rate = (v) => (live && v != null && isFinite(v) ? fmtRate(v) : '-');
+      const bytes = (v) => (live && v != null && isFinite(v) ? fmtBytes(v) : '-');
+      // 颜色档位：签名必须包含它，否则 CPU 从 59.6%→60.4%（显示都是 60%）时数字对、颜色错，
+      // 而颜色是三条资源条唯一的非文本信号。60/85 两档与 pctColor 保持一致。
+      const tier = (v) => (v >= 85 ? 2 : v >= 60 ? 1 : 0);
+      const cpuPct = Math.max(0, Math.min(100, Number(m.cpu) || 0));
+      const memP = pct(m.mem_used, memTotal), diskP = pct(m.disk_used, diskTotal);
+      return [n.id, Number(n.sort) || 0, n.online ? 1 : 0, n.metrics ? 1 : 0,
+        n.name, n.public_remark, n.country, n.os, n.virt,
+        n.cpu_cores, n.cpu_name, n.mem_total, n.disk_total,
+        Math.round(cpuPct), memP, diskP,
+        tier(cpuPct), tier(memP), tier(diskP),
+        rate(m.net_rx), rate(m.net_tx),
+        m.uptime != null && isFinite(m.uptime) ? fmtUptime(m.uptime) : '-',
+        // ★ 今日流量也必须按**显示精度**取整：卡片走 fmtBytes(v,1)，而这里以前塞的是原始浮点，
+        //   hub 每轮上报都带小数 → 签名每 6 秒必变 → 整表重建，上一轮的焦点/重建优化等于白做
+        //   （实测：同一 GB 量级下 94.8% 的抖动显示完全不变，却仍然触发重建）。
+        bytes(n.day_rx), bytes(n.day_tx), r && r.avg != null ? Math.round(r.avg) : '',
+        cells.map((c) => `${c.label}:${c.lat}:${c.lossTxt}`).join('/'),
+        // ★ 离线时长：<60s 用秒级（卡片显示 fmtAgoSec 的「30秒前」），≥60s 按分钟。
+        //   以前一律 Math.floor(/60)，于是「离线 30秒前」会冻结最多 60 秒不更新。
+        (() => { const s = seenAgo(n); if (s == null) return -1; return s < 60 ? Math.floor(s) : Math.floor(s / 60) * 60; })(),
+      ].join(',');   // 离线时长/静态字段变了也要重画
     }).join('|');
     if (!force && sig === this._plistSig) return;
     this._plistSig = sig;
@@ -138,22 +211,43 @@ export class Hud {
     const avg = avgs.length ? Math.round(avgs.reduce((s, x) => s + x, 0) / avgs.length) : null;
     this.plistSum.textContent = `共 ${total} 台 · 在线 ${on}` + (avg == null ? '' : ` · 平均延迟 ${avg} ms`);
 
-    const keep = this.plistBody.scrollTop;      // 重建 innerHTML 会把滚动位置打回顶部，先存着
+    // ★ 重建 innerHTML 会把滚动位置和**键盘焦点**一起弄丢（焦点落到 <body>，读屏虚拟光标也丢）。
+    //   id 先按 data-id 记下来，重建后按 id 归还（与 backToList 的找回方式一致）。
+    const active = document.activeElement;
+    const focusId = active && this.plistBody.contains(active)
+      ? active.closest('.pcard')?.dataset.id
+      : null;
+    const keep = this.plistBody.scrollTop;
     this.plistBody.innerHTML = nodes.length
-      ? nodes.map((n) => probeCard(n, netOf(n))).join('')
-      : '<p class="note">监控后端里还没有节点（Monitor hub / Komari / 哪吒）</p>';
+      ? nodes.map((n) => probeCard(n, netOf(n), cellsOf(n))).join('')
+      : '<p class="note">监控后端里还没有节点</p>';
     this.plistBody.scrollTop = keep;
+    if (focusId != null) {
+      const card = this.plistBody.querySelector(`.pcard[data-id="${Number(focusId)}"]`);
+      if (card) { try { card.focus({ preventScroll: true }); } catch { /* 老浏览器 */ } }
+    }
   }
 
-  showError(msg) { this.errbar.textContent = msg; this.errbar.classList.remove('hidden'); }
-  hideError() { this.errbar.classList.add('hidden'); }
+  // 只在文本真的变了才写：tick 每秒调一次 updateCounters，同一条错误会被 aria-live 反复播报
+  showError(msg) {
+    if (this.errbar.textContent !== msg) this.errbar.textContent = msg;
+    if (this.errbar.classList.contains('hidden')) this.errbar.classList.remove('hidden');
+  }
+  hideError() {
+    if (!this.errbar.classList.contains('hidden')) this.errbar.classList.add('hidden');
+  }
 
   // ---------- 自身（左下卡片：名字 / 血量 / 啄倒数）----------
   setMe(name) { if (this.meName) this.meName.textContent = name; }
   setSelfState(hp, koLeft, score = 0) {
     if (this.hpfill) {
-      this.hpfill.style.width = `${Math.max(0, Math.min(100, hp))}%`;
+      const pct = Math.max(0, Math.min(100, hp));
+      this.hpfill.style.width = `${pct}%`;
       this.hpfill.classList.toggle('low', hp <= 30);
+      const bar = this.hpfill.parentElement;
+      if (bar && bar.getAttribute('aria-valuenow') !== String(Math.round(pct))) {
+        bar.setAttribute('aria-valuenow', String(Math.round(pct)));
+      }
     }
     if (this.scoreEl) {
       // 被啄晕时这一行让位给复活倒计时（参考站同款文案）
@@ -189,8 +283,12 @@ export class Hud {
     }
     this._boardSig = sig;
     this._boardAt = now;
-    this.boardTitle.textContent = this.collapsed ? '🐔 啄倒榜' : '🐔 啄倒榜（点击收起）';
+    // ⚠ 写按钮的 textContent（不是 h3 的）：h3 里现在有个 <button>，直接改 h3.textContent 会把它抹掉
+    const label = this.collapsed ? '🐔 啄倒榜' : '🐔 啄倒榜（点击收起）';
+    if (this.boardToggle) this.boardToggle.textContent = label;
+    else this.boardTitle.textContent = label;
     this.boardEl.classList.toggle('collapsed', this.collapsed);
+    (this.boardToggle || this.boardEl).setAttribute('aria-expanded', String(!this.collapsed));
     if (this.collapsed) return;
     // 名字来自节点名/访客名，必须转义（innerHTML 拼串）
     this.boardRows.innerHTML = top.map((r) =>
@@ -241,12 +339,16 @@ export class Hud {
 
   // ---------- 详情（就在探针列表悬浮层里显示；右侧抽屉已删）----------
   /** 打开面板并切到详情视图。target: {kind:'probe',nodeId} / {kind:'web',taskId} / {kind:'goose'|'dog'} */
-  async showDetail(target) {
+  async showDetail(target, opts = {}) {
     if (!this.plist) return;
-    this._rangeIdx = null;        // 每次打开都回到默认档位（24 小时），别沿用上一条的
+    // 每次打开都回到默认档位（24 小时），别沿用上一条的；切后台被打断后的自动重试要保留档位与页签
+    if (!opts.keepRange) { this._rangeIdx = null; this._nodeTab = 'res'; }
+    this._detailTarget = target;
+    this._detailAborted = false;
     if (!this.probesOpen) this.showProbes();          // 从场地上点鸡进来：先把面板打开（顺带解锁指针）
     if (!this.probesOpen) return;
     this.view = 'detail';
+    if (target.kind === 'probe') this._lastNodeId = target.nodeId;
     this.plist.classList.add('is-detail');
     this.plistBody.classList.add('hidden');
     this.plistNote.classList.add('hidden');
@@ -255,18 +357,35 @@ export class Hud {
     this.plistSum.textContent = '';
     this.plistTitle.textContent = '…';
     this.plistDetail.innerHTML = '<p class="note">正在读探针数据…</p>';
-    this._nodeTab = 'res';             // 每次打开详情都落在「资源」页签
     const token = ++this._detailToken;
+    // 新详情作废上一轮的 fan-out：关面板/换节点时在途请求要真取消，而不是跑完再被 token 丢掉
+    this._detailAc?.abort();
+    this._detailAc = null;
     try {
       if (target.kind === 'probe') await this.renderNodeDetail(target, token);
       else if (target.kind === 'web') await this.renderTaskDetail(target, token);
       else if (target.kind === 'goose') this.renderGooseDetail(target);
       else if (target.kind === 'dog') this.renderDogDetail(target);
+      // 详情是整块 innerHTML 重建的：读屏/键盘用户的焦点会掉到 body，交给「返回」
+      if (token === this._detailToken) {
+        setTimeout(() => { try { this.plistBack?.focus({ preventScroll: true }); } catch { /* 老浏览器 */ } }, 0);
+      }
     } catch (e) {
-      if (e && e.name === 'AbortError') return;      // 切后台/关面板触发的 abort 不是数据错误
+      // 切后台/关面板触发的 abort 不是数据错误，但要留一句可恢复的提示：
+      // 以前这里直接 return，面板会永久停在「正在读探针数据…」，回到前台也不会重拉（审查 H2）。
+      if (e && e.name === 'AbortError') {
+        // 只有「切后台」才改面板并安排自动重试。被别的请求（点页签/切档）顶掉的请求要静默：
+        // 新的那次会自己画进 #dcharts，这里把面板冲掉才是真正的 bug。
+        if (token === this._detailToken && document.hidden) {
+          this._detailAborted = true;
+          this.plistDetail.innerHTML = '<p class="note">读取被中断（切回页面会自动继续）…</p>';
+        }
+        return;
+      }
       if (token === this._detailToken) {
         this.plistTitle.textContent = '读取失败';
-        this.plistDetail.innerHTML = `<p class="note">读取失败：${escapeHtml(String(e.message || e))}</p>`;
+        releaseCharts(this.plistDetail);
+    this.plistDetail.innerHTML = `<p class="note">读取失败：${escapeHtml(String(e.message || e))}</p>`;
       }
     }
   }
@@ -305,7 +424,8 @@ export class Hud {
 
     const ranges = this.farm.ranges();
     const idx = this._pickRange(ranges);
-    this._nodeTab = this._nodeTab || 'res';
+    this._nodeTab = this._nodeTab || 'res';   // keepRange 重试时保留用户选过的页签
+    releaseCharts(this.plistDetail);
     this.plistDetail.innerHTML = `
       <dl class="pgrid">${facts.filter(([, v]) => v != null && v !== '')
         .map(([k, v, title]) => `<div class="cell"><dt>${escapeHtml(k)}</dt><dd title="${escapeHtml(String(title || v))}">${escapeHtml(String(v))}</dd></div>`).join('')}</dl>
@@ -316,6 +436,10 @@ export class Hud {
       ${rangeBar(ranges, idx)}
       <div id="dcharts"></div>`;
 
+    await this._drawNode(n, ranges[idx], token, true);
+    if (token !== this._detailToken) return;
+    // ★ 页签要等首屏画完再绑定：_drawNode 进函数就 abort 上一个 controller，
+    //   首屏还在飞的时候点页签会把首屏请求自己取消掉，面板就只剩一句「读取被中断」。
     $('dtabs').addEventListener('click', (e) => {
       const b = e.target.closest?.('.tab');
       if (!b || b.dataset.tab === this._nodeTab) return;
@@ -330,16 +454,15 @@ export class Hud {
         if (box) box.innerHTML = `<p class="note">读取失败：${escapeHtml(String(err && err.message || err))}</p>`;
       });
     });
-
-    await this._drawNode(n, ranges[idx], token, true);
     // 切时间范围：只重画图，信息格不重拉
-    if (token !== this._detailToken) return;      // 请求回来时用户已经切到别的详情了
     this._bindRanges(ranges, (r) => this._drawNode(n, r, token, false));
   }
 
   async _drawNode(n, range, token, force) {
     const req = ++this._detailReq;
-    const d = await this.farm.nodeDetail(n.id, { hours: range.hours, points: range.points, force });
+    this._detailAc?.abort();
+    const ac = (this._detailAc = new AbortController());
+    const d = await this.farm.nodeDetail(n.id, { hours: range.hours, points: range.points, force, signal: ac.signal });
     if (token !== this._detailToken || req !== this._detailReq) return;
     const rows = d.metrics || [];
     const ping = d.ping || [];
@@ -385,6 +508,7 @@ export class Hud {
       [memTotal > 0 ? `内存 · ${fmtBytes(memTotal)}` : '内存', [['内存', '#ffd166', (x) => x.mem_used]], memTotal || null, '', fBytes],
       [diskTotal > 0 ? `硬盘 · ${fmtBytes(diskTotal)}` : '硬盘', [['硬盘', '#7ddc6a', (x) => x.disk_used]], diskTotal || null, '', fBytes],
     ];
+    releaseCharts(box);
     box.innerHTML = `<div class="chart-grid">${panels.map(([title, ss], i) =>
       `<section class="cpanel"><h5><span>${escapeHtml(title)}</span>${lg(ss)}</h5><canvas id="ch${i}" width="760" height="170"></canvas></section>`).join('')}</div>`;
     panels.forEach(([, ss, top, unit, fmtv], i) => {
@@ -396,6 +520,7 @@ export class Hud {
   // 网络延迟页：各探测点一张多线图 + 图例（kanso 的「网络延迟」页签）
   _drawLatency(box, ping, probes, range, long) {
     const tasks = [...new Set(ping.map((p) => p.task_id))].sort((a, b) => a - b);
+    releaseCharts(box);
     box.innerHTML = `<section class="cpanel"><h5>网络延迟（${escapeHtml(range.label)}，共 ${tasks.length} 条）</h5>
         <canvas id="ch-lat" width="760" height="300"></canvas></section>
       <div class="chips" id="legend">${tasks.map((tid, i) =>
@@ -424,7 +549,7 @@ export class Hud {
       this._rangeIdx = i;
       for (const el of bar.children) el.classList.toggle('on', el === b);
       const p = onPick(ranges[i]);
-      if (p && p.catch) p.catch((err) => console.error(err));
+      if (p && p.catch) p.catch((err) => { if (!err || err.name !== 'AbortError') console.error(err); });
     });
   }
 
@@ -441,6 +566,7 @@ export class Hud {
       ['打法', `${maxHp} 血：五口啄击放倒它，榜上「${GOOSE.name}」那一行 +1（场上几只大鹅合起来算一行）`],
       ['反应', '挨啄不逃跑：你打它，它就回头盯着你、够得着就啄回来；只有被看门狗咬才会被赶跑'],
     ];
+    releaseCharts(this.plistDetail);
     this.plistDetail.innerHTML = `
       <h4>大白鹅</h4>
       <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${escapeHtml(String(v))}</dd>`).join('')}</dl>
@@ -457,6 +583,7 @@ export class Hud {
       ['打法', '打不倒：你啄它不掉血，它也不进啄倒榜'],
       ['跑动', `溜达不快，追起来有 ${DOG.run} m/s（比暴躁鸡快）`],
     ];
+    releaseCharts(this.plistDetail);
     this.plistDetail.innerHTML = `
       <h4>看门狗</h4>
       <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${escapeHtml(String(v))}</dd>`).join('')}</dl>
@@ -491,6 +618,7 @@ export class Hud {
 
     const ranges = this.farm.ranges();
     const idx = this._pickRange(ranges);
+    releaseCharts(this.plistDetail);
     this.plistDetail.innerHTML = `
       <h4>探测信息</h4>
       <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${escapeHtml(String(v))}</dd>`).join('')}</dl>
@@ -527,10 +655,14 @@ export class Hud {
   // 网站鸡详情：各节点在这条探测任务上的延迟曲线（时间范围可变）
   async _drawTask(taskId, range, token, force) {
     const req = ++this._detailReq;
+    // 每次换档/换节点都真取消上一轮的请求：几百台节点的站上，切一次档就是一轮历史查询，
+    // 只靠 token 丢弃结果的话，请求照样打满 hub 的查询闸门（审查 M4）。
+    this._detailAc?.abort();
+    const ac = (this._detailAc = new AbortController());
     // 哪吒：一次 /service/<id>/history?period=1d 就拿到所有节点的曲线 —— 别再按节点数放大请求。
     if (CONF.source === 'nezha') {
       const d = await this.farm.taskHistory(taskId, {
-        hours: range.hours, points: range.points, force,
+        hours: range.hours, points: range.points, force, signal: ac.signal,
       });
       if (token !== this._detailToken || req !== this._detailReq) return;
       const series = d.series.map((s, i) => ({
@@ -552,18 +684,36 @@ export class Hud {
     }
     // hub 的历史查询并发上限实测是 4（data.js 里首屏只用 3 个 worker 就是为这个）：
     // 这里以前 Promise.all 一次并发全部节点，超出的吃 503、被下面的 catch 吞掉，图上静默少线。
-    const nodes = this.farm.nodes;
+    // 只画最差的一小撮节点：这张图本来就是看「谁在拖后腿」，几十上百条线读不出来，
+    // 而一档 = 节点数 × 1 次历史查询（Komari 源还是 ×2），几百台的站上正好把 hub 的
+    // 历史查询闸门打满、详情长时间空白（审查 M4）。按该任务最新延迟从差到好取前 N 台。
+    const capN = 16;
+    // 排序只看新鲜样本（同一口径 freshPing），否则「最差 16 台」会退化成「列表前 16 台」
+    const order = (n) => {
+      const v = freshPing(this.farm, n.id, taskId);
+      if (!v) return -1;                                    // 没有新鲜样本：排最后
+      return Number.isFinite(v.latency) ? v.latency : 1e9;  // 丢包（latency=null）：排最前
+    };
+    const pool = this.farm.nodes.filter((n) => n.online);
+    const nodes = pool.slice().sort((a, b) => order(b) - order(a)).slice(0, capN);
+    const omitted = pool.length - nodes.length;
+    const anyFresh = nodes.some((n) => order(n) >= 0);
     const results = new Array(nodes.length);
     let next = 0;
     const worker = async () => {
       while (next < nodes.length) {
+        if (ac.signal.aborted) return;        // 已中止：别再继续发后续节点
         const i = next++;
         const n = nodes[i];
         try {
           // pingOnly：这里只用 d.ping（各节点延迟曲线），Komari 下不拉那份用不上的 records/load
-          const d = await this.farm.nodeDetail(n.id, { hours: range.hours, points: range.points, force, pingOnly: true });
+          const d = await this.farm.nodeDetail(n.id, { hours: range.hours, points: range.points, force, pingOnly: true, signal: ac.signal });
           results[i] = { n, pts: (d.ping || []).filter((p) => p.task_id === taskId).map((p) => [p.ts, p.latency]) };
-        } catch { results[i] = null; }
+        } catch (e) {
+          // 中止不是「这台没数据」：必须冒泡到 showDetail，才能走「切回前台自动重试」
+          if (e && e.name === 'AbortError') throw e;
+          results[i] = null;
+        }
       }
     };
     await Promise.all([worker(), worker(), worker()]);
@@ -571,7 +721,9 @@ export class Hud {
     const series = [];
     for (const r of results) if (r && r.pts.length) series.push({ name: r.n.name, color: PALETTE[series.length % PALETTE.length], pts: r.pts });
 
-    h4Text('h-t1', `各节点延迟（${range.label}）`);
+    h4Text('h-t1', `各节点延迟（${range.label}）${omitted > 0
+      ? (anyFresh ? ` · 只画最差 ${nodes.length} 台（共 ${pool.length} 台）` : ` · 只画前 ${nodes.length} 台（共 ${pool.length} 台）`)
+      : ''}`);
     $('legend').innerHTML = series.map((s) => `<span class="chip"><b style="color:${s.color}">■</b> ${escapeHtml(s.name)}</span>`).join('');
     drawLine($('c1'), series, {
       unit: 'ms', long: spanSec(...series.map((s) => s.pts)) > 12 * 3600,
@@ -588,11 +740,55 @@ function latColor(l) {
   return '#ff5a3c';
 }
 
+// 高清画布：位图尺寸 = CSS 尺寸 × devicePixelRatio，绘制坐标仍用逻辑尺寸（760×H 那一套）。
+// 以前位图写死 760px 宽、靠 CSS 拉到面板宽度（桌面常见 1600~2000 CSS px），2x 屏上等于把 760 拉三倍
+// —— 线和小字全是糊的。现在按实际显示尺寸×dpr 出图，窗口缩放/切屏时按新尺寸重画。
+const DPR_MAX = 2.5;                      // 手机上 3x 屏再乘就是白烧性能，2.5 已经看不出锯齿
+const liveCharts = new Map();             // canvas → 最近一次 paint（resize 时统一重画）
+
+const dprNow = () => Math.min(DPR_MAX, Math.max(1, Number(devicePixelRatio) || 1));
+
+/** 把 canvas 的位图尺寸调成「CSS 宽 × dpr」，返回逻辑坐标 → 位图坐标的缩放比。 */
+function fitCanvas(canvas, LW, LH) {
+  const cssW = canvas.getBoundingClientRect().width || 0;
+  // 面板还没显示（详情刚塞进 DOM、容器 display:none）时量不到宽：先按逻辑尺寸画，等 ResizeObserver 回来再重画
+  const scaleW = cssW > 40 ? cssW : LW;
+  const bw = Math.max(1, Math.round(scaleW * dprNow()));
+  const bh = Math.max(1, Math.round(bw * LH / LW));
+  if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
+  return bw / LW;
+}
+
+if (typeof window !== 'undefined') {
+  // 浏览器缩放会改 CSS 宽（ResizeObserver 能接住）；跨屏换 dpr 只发 resize，这里兜一下
+  const repaintAll = () => {
+    for (const [cv, fn] of liveCharts) {
+      if (!cv.isConnected) liveCharts.delete(cv); else fn();
+    }
+  };
+  addEventListener('resize', repaintAll);
+  addEventListener('visibilitychange', () => { if (!document.hidden) repaintAll(); });
+}
+
+// 图表容器被 innerHTML 整块替换前，先把旧 canvas 上的监听/浮框/ResizeObserver 清掉：
+// 否则每切一次页签就泄漏一个 canvas（连同 series 数据与闭包），只能等一次窗口 resize 才回收。
+function releaseCharts(box) {
+  if (!box) return;
+  for (const cv of box.querySelectorAll('canvas')) {
+    try { cv.__ctipCleanup?.(); } catch { /* 已经拆过 */ }
+    try { cv.__ro?.disconnect(); } catch { /* 已经断开 */ }
+    if (liveCharts) liveCharts.delete(cv);
+    cv.__paint = null;
+  }
+}
+
 // 折线图（canvas 手绘）。opts.hover=true 时挂上「竖线 + 数值浮框」（kanso 那种）。
 //   format(v) 决定浮框里怎么打印这个值（默认 shortNum + unit）
 function drawLine(canvas, series, { unit = '', max = null, dual = false, long = false, hover = false, format = null } = {}) {
   if (!canvas) return;
-  const W = canvas.width, H = canvas.height;
+  // 逻辑尺寸取第一次进来时的 HTML 属性，之后属性会被改成位图尺寸，不能再读 canvas.width
+  const W = canvas.__lw || (canvas.__lw = canvas.width || 760);
+  const H = canvas.__lh || (canvas.__lh = canvas.height || 170);
   const c = canvas.getContext('2d');
   const padL = 46, padR = 12, padT = 14, padB = 22;
   const iw = W - padL - padR, ih = H - padT - padB;
@@ -604,6 +800,17 @@ function drawLine(canvas, series, { unit = '', max = null, dual = false, long = 
   const ts1 = clean.length ? Math.max(...clean.map((p) => p[0])) : 0;
   const vals = clean.map((p) => p[1]);
   const vMax = max != null ? max : (Math.max(...vals) * 1.15 || 1);
+  // 图表没有文本替代：给 canvas 一个 role=img + 摘要（数值只在悬停浮框里，读屏拿不到）
+  if (canvas.setAttribute) {
+    const peak = vals.length ? Math.max(...vals) : null;
+    const mean = vals.length ? vals.reduce((s, x) => s + x, 0) / vals.length : null;
+    // 有 format 就用它（B/s、%、ms 都能带单位），没有才退化成「数值 + unit」
+    const show = (v) => (v == null ? '无'
+      : (format ? String(format(v)) : `${Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 10) / 10}${unit}`));
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', `${series.map((s) => s.name).join('、') || '无数据'}`
+      + (clean.length ? `；峰值 ${show(peak)}，均值 ${show(mean)}，共 ${clean.length} 个采样` : '；暂无数据'));
+  }
   const yScale = (v) => padT + ih * (1 - Math.max(0, Math.min(1, v / vMax)));
   const xScale = (t) => padL + iw * (ts1 === ts0 ? 0.5 : (t - ts0) / (ts1 - ts0));
 
@@ -623,7 +830,12 @@ function drawLine(canvas, series, { unit = '', max = null, dual = false, long = 
   let cursor = null;
 
   const paint = () => {
-    c.setTransform(1, 0, 0, 1, 0, 0);
+    // 位图尺寸跟着「当前 CSS 宽 × dpr」走，绘制仍用逻辑坐标（setTransform 一次到位）：
+    // 这样文字和线在 2x/3x 屏上都是原生像素，不再是被拉大三倍的 760px 位图。
+    // aspect-ratio 钉死，位图取整不会反过来改布局高度（否则 ResizeObserver 会自己抖）
+    if (!canvas.style.aspectRatio) canvas.style.aspectRatio = `${W} / ${H}`;
+    const k = fitCanvas(canvas, W, H);
+    c.setTransform(k, 0, 0, k, 0, 0);
     c.clearRect(0, 0, W, H);
     c.font = '11px ui-monospace,Consolas,monospace';
     if (!clean.length) {
@@ -687,8 +899,13 @@ function drawLine(canvas, series, { unit = '', max = null, dual = false, long = 
       tip = document.createElement('div');
       tip.className = 'ctip hidden';
       host.appendChild(tip);
-      const onMove = (e) => {
-        if (!tss.length) return;
+      // hover 合并到一帧一次：mousemove 一秒能来上百次，每次全量重画整张图 + 读 canvas rect、
+      // 写 tip、再读 tip 尺寸（写后读 = 强制同步布局）能把主线程压满（2026-11-17 审查 M6）。
+      let hoverEvt = null, hoverRaf = 0;
+      const drawHover = () => {
+        hoverRaf = 0;
+        const e = hoverEvt;
+        if (!e || !tss.length) return;
         const r = canvas.getBoundingClientRect();
         const px = (e.clientX - r.left) / (r.width || 1) * W;
         // 找离光标最近的时间戳
@@ -702,8 +919,11 @@ function drawLine(canvas, series, { unit = '', max = null, dual = false, long = 
         cursor = best;
         paint();
         const row = rows.get(best) || {};
-        tip.innerHTML = `<div class="ct">${fmtTipTime(best)}</div>` + series.map((s, i) =>
-          `<div class="cr"><i style="background:${s.color}"></i><span>${escapeHtml(s.name)}</span><b>${escapeHtml(String(fmt(row[i])))}</b></div>`).join('');
+        tip.innerHTML = `<div class="ct">${fmtTipTime(best)}</div>` + series.map((s, i) => {
+          // 三态：这个时刻这条线没有采样（键都不在）→「—」；有采样但值是 null（真丢包）→ fmt 的「无响应」
+          const has = Object.prototype.hasOwnProperty.call(row, i);
+          return `<div class="cr"><i style="background:${s.color}"></i><span>${escapeHtml(s.name)}</span><b>${escapeHtml(String(has ? fmt(row[i]) : '—'))}</b></div>`;
+        }).join('');
         tip.classList.remove('hidden');
         // 水平跟随光标，别越出图表卡片
         const hostW = host.clientWidth || 1;
@@ -712,7 +932,14 @@ function drawLine(canvas, series, { unit = '', max = null, dual = false, long = 
         tip.style.left = `${Math.max(4, Math.min(hostW - tw - 4, cx - tw / 2))}px`;
         tip.style.top = '6px';
       };
+      const onMove = (e) => {
+        if (!tss.length) return;
+        hoverEvt = e;
+        if (!hoverRaf) hoverRaf = requestAnimationFrame(drawHover);
+      };
       const onLeave = () => {
+        hoverEvt = null;
+        if (hoverRaf) { cancelAnimationFrame(hoverRaf); hoverRaf = 0; }
         cursor = null;
         paint();
         tip.classList.add('hidden');
@@ -722,10 +949,20 @@ function drawLine(canvas, series, { unit = '', max = null, dual = false, long = 
       canvas.__ctipCleanup = () => {
         canvas.removeEventListener('mousemove', onMove);
         canvas.removeEventListener('mouseleave', onLeave);
+        if (hoverRaf) { cancelAnimationFrame(hoverRaf); hoverRaf = 0; }
         tip.remove();
       };
     }
   }
+  // 面板变宽/变窄（窗口缩放、旋转屏、详情从隐藏变可见）都按新尺寸重画一次
+  if (typeof ResizeObserver !== 'undefined') {
+    if (!canvas.__ro) {
+      canvas.__ro = new ResizeObserver(() => { if (canvas.__paint) canvas.__paint(); });
+      canvas.__ro.observe(canvas);
+    }
+  }
+  canvas.__paint = paint;
+  liveCharts.set(canvas, paint);
   paint();
 }
 
@@ -775,9 +1012,90 @@ function escapeHtml(s) {
 
 // ---------------- 探针列表的节点卡片 ----------------
 // 列的是「hub 里加进监控的每一台服务器」，字段全部来自 /api/nodes 的公开视图：
-// 名字/国旗/系统/虚拟化/核数 + CPU·内存·磁盘 + 实时网速 + 今日流量 + 延迟 + 在线时长 + 公开备注。
+// 名字/国旗/系统/虚拟化/核数 + CPU·内存·磁盘 + 实时网速 + 今日流量 + 三网延迟/丢包 + 延迟 + 在线时长 + 公开备注。
 // 主机名/IP/探测目标一律不在这里出现（和详情抽屉同一条隐私口径）。
-function probeCard(n, net) {
+
+/** 三网探测：**一个运营商一格**。
+ *  站点常常给每个运营商都挂好几个地区的任务（北京/上海/广州 × 电信/联通/移动），
+ *  以前按「电信→联通→移动」的次序取前三个任务，于是三格全是电信、联通/移动一个都看不到。
+ *  现在先按运营商归组：组内取各自的新鲜样本算平均延迟、平均丢包，明细写进悬停提示；
+ *  认不出运营商的站（任务名叫「HK-01」之类）按任务各自成组，行为跟以前一样。
+ *  不足三组时按 id 用其它任务补位。 */
+function netCells(n, farm) {
+  const live = farm.ping.get(n.id);
+  const loss = farm.lossByNode.get(n.id) || {};
+  const ids = new Set();
+  for (const k of Object.keys(farm.probes)) {
+    const tid = Number(k);
+    if (Number.isFinite(tid)) ids.add(tid);
+  }
+  if (live) for (const tid of live.keys()) ids.add(tid);
+  if (!ids.size) return [];
+  const groups = new Map();
+  for (const tid of [...ids].sort((a, b) => a - b)) {
+    const full = String(farm.probes[tid] || `#${tid}`);
+    const key = netKind(full) || netLabel(full, tid);
+    if (!groups.has(key)) groups.set(key, { key, rank: netRank(full), tasks: [] });
+    groups.get(key).tasks.push({ tid, full });
+  }
+  // 固定成 电信 → 联通 → 移动 的顺序；其它任务排在后面补位。
+  const pick = [...groups.values()]
+    .sort((a, b) => a.rank - b.rank || a.tasks[0].tid - b.tasks[0].tid)
+    .slice(0, 3);
+  return pick.map((g) => {
+    const lats = [];
+    const losses = [];
+    const parts = [];
+    for (const t of g.tasks) {
+      const v = freshPing(farm, n.id, t.tid);
+      const lat = v && v.latency != null && isFinite(v.latency) ? v.latency : null;
+      // 没有新鲜样本（离线 / 还没轮到这台）连丢包一起给「—」：旧 loss 不代表现在。
+      const raw = v ? loss[t.tid] : null;
+      const okLoss = raw != null && isFinite(raw) ? raw : null;
+      if (lat != null) lats.push(lat);
+      if (okLoss != null) losses.push(okLoss);
+      parts.push(`${t.full} ${lat == null ? '—' : `${Math.round(lat)}ms`}`
+        + (okLoss == null ? '' : `/${fmtLoss(okLoss)}`));
+    }
+    const mean = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : null);
+    const latV = mean(lats);
+    const lossV = mean(losses);
+    const lat = latV == null ? '—' : `${Math.round(latV)}ms`;
+    const lossTxt = fmtLoss(lossV);
+    const cls = lossV == null ? 'none' : (lossV >= 5 ? 'bad' : (lossV > 0 ? 'warn' : ''));
+    const title = (g.tasks.length > 1
+      ? `${g.key}：${parts.join(' · ')} · 平均延迟 ${lat}`
+      : `${g.tasks[0].full} · 延迟 ${lat}`) + ` · 丢包 ${lossTxt}`;
+    return { label: netLabel(g.tasks[0].full, g.tasks[0].tid), lat, lossTxt, cls, title };
+  });
+}
+/** 只认新鲜样本：口径和 farm._aggregate 的 maxPingAge 一致（_age 会处理访客/hub 时钟差）。 */
+function freshPing(farm, nodeId, tid) {
+  const v = farm.ping.get(nodeId)?.get(tid);
+  if (!v) return null;
+  return (typeof farm._age === 'function' ? farm._age(v.ts) : 0) <= CONF.maxPingAge ? v : null;
+}
+function netKind(name) {
+  const s = String(name || '');
+  if (/电信|telecom/i.test(s)) return '电信';
+  if (/联通|unicom/i.test(s)) return '联通';
+  if (/移动|mobile/i.test(s)) return '移动';
+  return '';
+}
+function netRank(name) {
+  const kind = netKind(name);
+  return kind === '电信' ? 0 : kind === '联通' ? 1 : kind === '移动' ? 2 : 3;
+}
+function netLabel(name, tid) {
+  return netKind(name) || String(name || '').replace(/\s+/g, '').slice(0, 3) || `#${tid}`;
+}
+function fmtLoss(l) {
+  if (l == null || !isFinite(l)) return '—';
+  if (l >= 10) return `${Math.round(l)}%`;
+  return `${Number.isInteger(l) ? l : l.toFixed(1)}%`;
+}
+
+function probeCard(n, net, cells = []) {
   const m = n.metrics || {};
   const live = n.online && !!n.metrics;          // 离线 / 还没上报过指标 → 数值栏一律给「—」，别显示成 0%
   const memTotal = Number(n.mem_total || m.mem_total) || 0;
@@ -798,22 +1116,31 @@ function probeCard(n, net) {
   const rate = (v) => (live && v != null && isFinite(v) ? fmtRate(v) : '—');
   const bytes = (v) => (live && v != null && isFinite(v) ? fmtBytes(v) : '—');
   const up = live && m.uptime != null && isFinite(m.uptime) ? fmtUptime(m.uptime) : '—';
+  // 在线时长不再单独占一行（卡片更紧凑）；悬停整张卡片仍能看到。
+  const uptimeTitle = n.online && up !== '—' ? ` · 已运行 ${up}` : '';
 
   const bar = (label, pct) => `<span class="pbar"><span>${label}</span>`
     + `<span class="track"><i class="fill" style="width:${live ? pct.toFixed(0) : 0}%;background:${pctColor(pct)}"></i></span>`
     + `<em>${live ? `${Math.round(pct)}%` : '—'}</em></span>`;
 
   return `<button class="pcard${n.online ? '' : ' off'}" type="button" data-id="${Number(n.id)}" `
-    + `title="点开 ${escapeHtml(String(n.name || ''))} 的详情">`
+    + `title="点开 ${escapeHtml(String(n.name || ''))} 的详情${escapeHtml(uptimeTitle)}">`
     + `<span class="phead">${flag}<b class="pname">${escapeHtml(String(n.name || '未命名'))}</b>`
     + `<span class="pon">${escapeHtml(state)}</span></span>`
     + `<span class="psub">${escapeHtml(sys || '—')}</span>`
     + bar('CPU', Math.max(0, Math.min(100, Number(m.cpu) || 0)))
     + bar('内存', memP)
     + bar('磁盘', diskP)
-    + `<span class="pfoot"><span>↓ ${rate(m.net_rx)}</span><span>↑ ${rate(m.net_tx)}</span></span>`
-    + `<span class="pfoot"><span>今日 ↓${bytes(n.day_rx)} ↑${bytes(n.day_tx)}</span><span class="hi">${escapeHtml(lat)}</span></span>`
-    + `<span class="pfoot"><span>在线 ${up}</span></span>`
+    // 网络信息收成一块：第一排网速 + 今日流量，第二排三网延迟/丢包（或没有三网任务时兜底平均延迟）
+    + `<span class="pnetbox">`
+    + `<span class="pfoot pio"><span class="prate">↓ ${rate(m.net_rx)} ↑ ${rate(m.net_tx)}</span>`
+    + `<span class="ptoday" title="今日累计流量">↓ ${bytes(n.day_rx)} ↑ ${bytes(n.day_tx)}</span></span>`
+    + (cells.length
+      ? `<span class="pfoot pnet">${cells.map((c) =>
+        `<span class="net" title="${escapeHtml(c.title)}"><b>${escapeHtml(c.label)}</b><span>${c.lat}</span><em class="${c.cls}">${c.lossTxt}</em></span>`
+      ).join('')}</span>`
+      : (lat !== '—' ? `<span class="pfoot"><span>平均延迟</span><span class="hi">${escapeHtml(lat)}</span></span>` : ''))
+    + `</span>`
     + (n.public_remark ? `<span class="pre" title="${escapeHtml(String(n.public_remark))}">${escapeHtml(String(n.public_remark))}</span>` : '')
     + '</button>';
 }

@@ -5,6 +5,9 @@ window.CP_OPTIONS = {
   hotCpu: 55,      // CPU% 超过它 → 暴躁鸡
   hotMem: 85,      // 内存% 超过它 → 暴躁鸡
   hotMax: 0,       // 最多几只暴躁鸡（0 = 不限；>0 时按 CPU/内存压力取前 N 只）
+  // 观感季节：autumn（默认，画面最亮）/ auto（按访客本地月份）/ spring / summer / winter。
+  // 也可用网址 ?season=spring|summer|autumn|winter 临时覆盖。
+  season: 'autumn',
   // 模型源（可选）：本地 vendor/models/ 里缺的模型用它临时顶着，安装/更新时会把缺的补到本地。
   // 空串 = 只用本地文件（缺了就退回内置的自建道具）。由安装器/部署按需写入。
   modelFallback: '',

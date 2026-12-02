@@ -10,15 +10,9 @@ import * as THREE from 'three';
 import { sample, push } from './interp.js';
 import { importModel } from './model-base.js';
 
-// 与 server/farm_server.py 的 DOG_* 必须一致（tools/ci.sh 第 2 步会点名核对）
-export const DOG = {
-  name: '🐕 看门狗',
-  sense: 8.0,      // 发现暴躁鸡 / 大白鹅的距离（它只守鸡舍门口这一片）
-  biteR: 1.35,     // 咬的距离
-  dmg: 9,          // 每口伤害
-  cd: 1.1,         // 咬的冷却
-  run: 4.2,        // 追的速度
-};
+// 数值表在 creatures.js（hud.js 也用，但它不必为了几个数字加载 three）；这里 re-export
+import { DOG } from './creatures.js';
+export { DOG };
 
 const DOG_ID = 'farm-dog-723730';   // 本地优先、缺了回落远端（见 js/model-base.js）
 const LOAD_TIMEOUT = 7000;
@@ -234,14 +228,21 @@ export class DogBody {
       this.bodyG.position.y = Math.abs(Math.sin(this.walkPhase)) * 0.025 * amp;
     }
     if (this.model) {
-      this.model.position.y = Math.abs(Math.sin(this.walkPhase)) * 0.02 * amp;
+      // 模型基础高度是 loadModel 里按包围盒算的（-bb.min.y）：这里只能叠加，不能整体覆盖
+      const base = this.model.userData.baseY || 0;
+      this.model.position.y = base + Math.abs(Math.sin(this.walkPhase)) * 0.02 * amp;
     }
+    // 跳跃抬起必须能落回去（以前只写 0.14、没有复位分支，跳过一次就永久悬空）
+    if (!(this.fallback && this.fallback.visible)) this.bodyG.position.y = 0;
     if (st & ST_JUMP) this.bodyG.position.y = 0.14;
   }
 
   dispose() {
     this._dead = true;
     this.group.traverse((o) => {
+      // 精细模型是 SkeletonUtils.clone 出来的：几何体/材质与缓存 scene 共享，
+      // 在这里 dispose 会把别的狗（以及下次重建）的 GPU 资源一起释放掉。
+      if (o.userData && o.userData.pf) return;
       if (o.geometry) o.geometry.dispose();       // 方块狗每块 BoxGeometry 都是独享的
       if (o.material && o.material.map) o.material.map.dispose();
       if (o.material) o.material.dispose();

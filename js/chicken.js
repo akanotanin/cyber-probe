@@ -44,7 +44,7 @@ function shade(hex, k) {
   return (r << 16) | (gg << 8) | b;
 }
 
-// ---- 国旗图片：本地 vendor/flags/<cc>.png（安装时由 tools/fetch_flags.sh 下好）----
+// ---- 国旗图片：本地 vendor/flags/<cc>.png（随包分发，250 面）----
 // 同源图片：不用 crossOrigin，也就没有 CORS 失败的问题；缺图时退化成两字母/表情。
 const FLAG_DIR = new URL('../vendor/flags/', import.meta.url).href;
 const flagCache = new Map();
@@ -79,13 +79,13 @@ const loadColor = (p) => (p > 0.8 ? '#e05252' : p > 0.5 ? '#e8b23a' : '#7ec850')
 // 圆环进度（环内写数值/文字）
 function ring(c, cx, cy, r, pct, color, label) {
   c.lineWidth = 7;
-  c.strokeStyle = 'rgba(255,255,255,0.18)';
+  c.strokeStyle = 'rgba(246,238,218,0.22)';
   c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.stroke();
   c.strokeStyle = color;
   c.beginPath();
   c.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.min(1, Math.max(0, pct)) * Math.PI * 2);
   c.stroke();
-  c.fillStyle = '#fff';
+  c.fillStyle = '#f6eeda';
   c.font = 'bold 12px Consolas,monospace';
   c.textAlign = 'center';
   c.textBaseline = 'middle';
@@ -99,6 +99,8 @@ const PLATE = {
   web: { w: 280, h: 110, sw: 2.2, sh: 0.86, y: 1.3 },
   player: { w: 256, h: 76, sw: 1.5, sh: 0.45, y: 1.16 },
 };
+// 名牌整体缩小一档：桌面 0.88（几张并排时不至于糊住玩家），手机 0.66（420px 宽屏上两张就满屏）
+const PLATE_ZOOM = (typeof innerWidth === 'number' && innerWidth < 760) ? 0.46 : 0.8;
 
 export class Chicken {
   /**
@@ -144,17 +146,20 @@ export class Chicken {
     this.buildPlate();
   }
 
-  // ---------- 建模：躯干/尾羽/颈/头/冠/喙/肉垂/眼/双翅/双腿 ----------
+  // ---------- 建模：圆润低模（球体/圆锥为主，平面着色）----------
+  // v1.3 重绘：原来的方块鸡太"积木"，换成球体+圆锥的圆润造型；
+  // 动画锚点（bodyG / headG / wingL / wingR / legL / legR）保持不变，动作代码不用改。
   buildBody() {
     const p = this.pal;
-    this.bodyMat = mat(p.body);
-    const wingMat = mat(p.wing);
-    this.tailMat = mat(p.tail);
+    const flat = (c) => new THREE.MeshLambertMaterial({ color: c, flatShading: true });
+    this.bodyMat = flat(p.body);
+    const wingMat = flat(p.wing);
+    this.tailMat = flat(p.tail);
     const tailMat = this.tailMat;
     const orangeMat = mat(ORANGE), redMat = mat(RED), darkMat = mat(DARK);
 
-    const box = (w, h, d, m, x, y, z, parent) => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+    const addMesh = (geo, m, x, y, z, parent) => {
+      const mesh = new THREE.Mesh(geo, m);
       mesh.position.set(x, y, z);
       mesh.castShadow = true;
       (parent || this.bodyG).add(mesh);
@@ -165,56 +170,94 @@ export class Chicken {
     this.bodyG.position.y = 0.42;
     this.group.add(this.bodyG);
 
-    box(0.5, 0.42, 0.62, this.bodyMat, 0, 0, 0);                       // 躯干
-    for (const [dx, rz] of [[0, 0], [0.06, 0.3], [-0.06, -0.3]]) {      // 尾羽三片
-      const t = box(0.06, 0.26, 0.04, tailMat, 0, 0.16, -0.34);
-      t.position.x = dx * 0.9;
-      t.rotation.x = -0.55; t.rotation.z = rz;
+    // 躯干：一颗压扁的球 + 前胸/屁股各一颗小球，读起来是"圆滚滚一只鸡"
+    const bodyGeo = g('bodyR', () => new THREE.SphereGeometry(0.3, 12, 9));
+    const body = addMesh(bodyGeo, this.bodyMat, 0, 0.02, 0);
+    body.scale.set(0.86, 0.78, 1.12);
+    const chest = addMesh(bodyGeo, this.bodyMat, 0, 0.04, 0.18);
+    chest.scale.set(0.7, 0.66, 0.7);
+    const rump = addMesh(bodyGeo, this.bodyMat, 0, 0.02, -0.2);
+    rump.scale.set(0.72, 0.68, 0.66);
+
+    // 尾羽：三片扇形圆锥，往上翘（低模鸡最出戏的一笔）
+    const tailGeo = g('tailR', () => new THREE.ConeGeometry(0.075, 0.34, 5));
+    for (const [i, rz] of [[0, 0], [1, 0.34], [2, -0.34], [3, 0.62], [4, -0.62]]) {
+      const t = addMesh(tailGeo, tailMat, rz * 0.16, 0.2 - Math.abs(rz) * 0.05, -0.3);
+      t.rotation.x = -0.95;
+      t.rotation.z = rz;
+      t.scale.setScalar(1 - Math.abs(rz) * 0.25);
     }
 
     // 头颈（啄击时整组前倾）
     this.headG = new THREE.Group();
     this.headG.position.set(0, 0.16, 0.28);
     this.bodyG.add(this.headG);
-    box(0.14, 0.18, 0.14, this.bodyMat, 0, 0.05, 0.03, this.headG);     // 颈
-    box(0.24, 0.22, 0.24, this.bodyMat, 0, 0.22, 0.05, this.headG);     // 头
-    box(0.06, 0.1, 0.18, redMat, 0, 0.37, 0.03, this.headG);            // 鸡冠
-    const beak = new THREE.Mesh(g('beak', () => new THREE.ConeGeometry(0.05, 0.18, 4)), orangeMat);
-    beak.rotation.x = Math.PI / 2;
-    beak.position.set(0, 0.2, 0.24);
+
+    const neckGeo = g('neckR', () => new THREE.CylinderGeometry(0.085, 0.12, 0.2, 7));
+    addMesh(neckGeo, this.bodyMat, 0, -0.02, 0.02, this.headG);
+    const headGeo = g('headR', () => new THREE.SphereGeometry(0.14, 11, 8));
+    const head = addMesh(headGeo, this.bodyMat, 0, 0.16, 0.03, this.headG);
+    head.scale.set(1, 1.06, 1.1);
+
+    // 鸡冠：三颗小圆锥排成一排（中间高两边低）
+    const combGeo = g('combR', () => new THREE.ConeGeometry(0.045, 0.14, 5));
+    for (const [dx, dy, sc] of [[0, 0.3, 1], [-0.06, 0.28, 0.78], [0.06, 0.28, 0.78]]) {
+      const cm = addMesh(combGeo, redMat, dx, dy, 0.02, this.headG);
+      cm.scale.setScalar(sc);
+      cm.rotation.x = -0.12;
+    }
+    // 喙（下弯的圆锥）+ 肉垂
+    const beak = new THREE.Mesh(g('beakR', () => new THREE.ConeGeometry(0.055, 0.17, 5)), orangeMat);
+    beak.rotation.x = Math.PI / 2 + 0.12;
+    beak.position.set(0, 0.14, 0.21);
     beak.castShadow = true;
     this.headG.add(beak);
-    box(0.05, 0.08, 0.05, redMat, 0, 0.12, 0.2, this.headG);            // 肉垂
-    box(0.035, 0.05, 0.035, darkMat, 0.125, 0.26, 0.1, this.headG);     // 眼
-    box(0.035, 0.05, 0.035, darkMat, -0.125, 0.26, 0.1, this.headG);
+    const wattle = addMesh(g('wattleR', () => new THREE.SphereGeometry(0.035, 6, 5)), redMat, 0, 0.07, 0.16, this.headG);
+    wattle.scale.set(1, 1.5, 0.8);
+    // 眼：深色小球 + 一点高光
+    const eyeGeo = g('eyeR', () => new THREE.SphereGeometry(0.032, 7, 6));
+    const glintGeo = g('glintR', () => new THREE.SphereGeometry(0.012, 5, 4));
+    for (const sx of [-1, 1]) {
+      addMesh(eyeGeo, darkMat, sx * 0.105, 0.2, 0.1, this.headG);
+      addMesh(glintGeo, mat(0xffffff), sx * 0.115, 0.215, 0.12, this.headG);
+    }
 
-    // 翅膀（几何体先下移，枢轴落在肩部）
-    const wingGeo = g('wing', () => {
-      const wg = new THREE.BoxGeometry(0.06, 0.28, 0.42);
-      wg.translate(0, -0.14, 0);
+    // 翅膀：压扁的球，枢轴在肩部（几何体先下移）
+    const wingGeo = g('wingR', () => {
+      const wg = new THREE.SphereGeometry(0.2, 9, 7);
+      wg.scale(0.32, 0.72, 0.95);
+      wg.translate(0, -0.13, 0);
       return wg;
     });
     this.wingL = new THREE.Mesh(wingGeo, wingMat);
-    this.wingL.position.set(-0.27, 0.1, -0.02);
+    this.wingL.position.set(-0.24, 0.1, -0.02);
     this.wingR = new THREE.Mesh(wingGeo, wingMat);
-    this.wingR.position.set(0.27, 0.1, -0.02);
+    this.wingR.position.set(0.24, 0.1, -0.02);
     for (const w of [this.wingL, this.wingR]) { w.castShadow = true; this.bodyG.add(w); }
 
-    // 腿（枢轴在髋部）+ 脚
-    const legGeo = g('leg', () => {
-      const lg = new THREE.BoxGeometry(0.055, 0.24, 0.055);
+    // 腿（枢轴在髋部）+ 三趾脚
+    const legGeo = g('legR', () => {
+      const lg = new THREE.CylinderGeometry(0.026, 0.03, 0.24, 6);
       lg.translate(0, -0.12, 0);
       return lg;
     });
-    const footGeo = g('foot', () => new THREE.BoxGeometry(0.1, 0.03, 0.14));
-    this.legL = new THREE.Group(); this.legL.position.set(-0.11, -0.2, 0.02);
-    this.legR = new THREE.Group(); this.legR.position.set(0.11, -0.2, 0.02);
+    const toeGeo = g('toeR', () => new THREE.BoxGeometry(0.035, 0.028, 0.12).translate(0, 0, 0.04));
+    this.legL = new THREE.Group(); this.legL.position.set(-0.1, -0.2, 0.02);
+    this.legR = new THREE.Group(); this.legR.position.set(0.1, -0.2, 0.02);
     for (const [leg, side] of [[this.legL, -1], [this.legR, 1]]) {
       const thigh = new THREE.Mesh(legGeo, orangeMat);
       thigh.castShadow = true;
-      const foot = new THREE.Mesh(footGeo, orangeMat);
-      foot.position.set(0, -0.235, 0.04);
-      leg.add(thigh, foot);
+      leg.add(thigh);
+      for (const [dx, ry] of [[-0.045, -0.42], [0, 0], [0.045, 0.42]]) {
+        const toe = new THREE.Mesh(toeGeo, orangeMat);
+        toe.position.set(dx, -0.235, 0.03);
+        toe.rotation.y = ry;
+        toe.castShadow = true;
+        leg.add(toe);
+      }
+      const heel = new THREE.Mesh(g('heelR', () => new THREE.BoxGeometry(0.03, 0.026, 0.06)), orangeMat);
+      heel.position.set(side * 0.01, -0.235, -0.045);
+      leg.add(heel);
       this.bodyG.add(leg);
     }
   }
@@ -240,16 +283,29 @@ export class Chicken {
     //   就会被名牌的透明四角挡掉 → 露出一块**直角矩形**的底色（草地上就是一块浅绿色膜，用户截图报过）。
     //   alphaTest 0.01 顺手把贴图里近乎全透明的像素丢掉，边缘不会糊成一层膜。
     this.sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.tex, transparent: true, depthWrite: false,
+      map: this.tex, transparent: true, depthWrite: false, toneMapped: false,
     }));
     // ⚠ 名牌必须在透明队列里**最后**画：土路/场院/接触阴影都是巨大的透明贴花，
     //   它们的排序是按到相机的距离（巨大平面很容易被判成“更近”），
     //   一旦排在名牌后面就会**盖住名牌**（用户截图：土路纹理压在名牌上）。
     //   十 是随便挑的“排在所有场景装饰之后”的数，比自己大的只有别的名牌。
     this.sprite.renderOrder = 10;
-    this.sprite.scale.set(P.sw, P.sh, 1);
+    this.sprite.scale.set(P.sw * PLATE_ZOOM, P.sh * PLATE_ZOOM, 1);
     this.sprite.position.y = P.y;
     this.group.add(this.sprite);
+    // 距离自适应：名牌是固定世界尺寸，鸡凑到镜头前时会整块糊住屏幕中央（截图/走动时最刺眼）。
+    // 近处按比例缩小；淡出（远/近/扎堆去重）统一由 main.js 的 updatePlates 管，避免两处抢 opacity。
+    // 手机上再整体缩小一档（420px 宽的屏上两张名牌就能糊满整屏）。
+    const _wp = new THREE.Vector3();
+    this.sprite.onBeforeRender = (_r, _s, cam) => {
+      this.sprite.getWorldPosition(_wp);
+      const d = cam.position.distanceTo(_wp);
+      const k = Math.max(0.45, Math.min(1, d / 8)) * PLATE_ZOOM;
+      if (k !== this._plateK) {
+        this._plateK = k;
+        this.sprite.scale.set(P.sw * k, P.sh * k, 1);
+      }
+    };
     this.drawPlate();
   }
 
@@ -263,6 +319,9 @@ export class Chicken {
   }
 
   setHp(hp) {
+    // 名牌只画整数血条：浮点会让 === 永远不等，每帧重绘 canvas + 重传纹理。
+    // 但 (0,0.5) 的血要进位到 1 —— 否则鸡活着、血条却是空的（0.4 血的情况真实存在）。
+    hp = hp > 0 ? Math.max(1, Math.round(hp)) : 0;
     if (hp === this.hp) return;
     this.hp = hp;
     this.drawPlate();
@@ -296,7 +355,7 @@ export class Chicken {
   }
 
   hpBar(c, x, y, w, h) {
-    c.fillStyle = 'rgba(255,255,255,0.22)';
+    c.fillStyle = 'rgba(246,238,218,0.24)';
     roundRect(c, x, y, w, h, 4); c.fill();
     const pct = Math.max(0, this.hp) / MAX_HP;
     c.fillStyle = pct > 0.5 ? '#7ec850' : pct > 0.25 ? '#e8b23a' : '#e05252';
@@ -316,7 +375,7 @@ export class Chicken {
     list.forEach((b, k) => {
       c.fillStyle = b.bg;
       roundRect(c, x, y - CHIP_H / 2, w[k], CHIP_H, CHIP_R); c.fill();
-      c.fillStyle = '#fff';
+      c.fillStyle = '#f6eeda';
       c.fillText(b.text, x + w[k] / 2, y + 1);
       x += w[k] + gap;
     });
@@ -331,11 +390,11 @@ export class Chicken {
       roundRect(c, x, y, w, h, 5); c.clip();
       c.drawImage(e.img, x, y, w, h);
       c.restore();
-      c.strokeStyle = 'rgba(255,255,255,0.5)'; c.lineWidth = 1.5;
+      c.strokeStyle = 'rgba(246,238,218,0.55)'; c.lineWidth = 1.5;
       roundRect(c, x, y, w, h, 5); c.stroke();
       return;
     }
-    c.fillStyle = '#fff';
+    c.fillStyle = '#f6eeda';
     c.textBaseline = 'middle';
     if (/^[A-Za-z]{2}$/.test(code || '')) {
       c.font = 'bold 19px Consolas,sans-serif';
@@ -359,13 +418,13 @@ export class Chicken {
     const i = this.info || {};
     c.clearRect(0, 0, W, H);
     // 底卡色与参考站完全一致（探针鸡/网站鸡 0.6）
-    c.fillStyle = 'rgba(15,25,10,0.6)';
+    c.fillStyle = 'rgba(38,32,24,0.72)';
     roundRect(c, 2, 2, W - 4, H - 4, 16); c.fill();
 
     this.drawFlag(c, i.code, 14, 12, 42, 28, '🌐');
 
     // 名称（超长截断，留出右侧圆环位置）
-    c.fillStyle = '#fff';
+    c.fillStyle = '#f6eeda';
     c.font = 'bold 22px "Microsoft YaHei","PingFang SC",sans-serif';
     c.textBaseline = 'middle';
     let name = String(i.title || '');
@@ -381,7 +440,7 @@ export class Chicken {
       const txt = r.text != null ? String(r.text) : `${Math.round(r.pct || 0)}%`;
       ring(c, W - 44, cy, 16, (r.pct || 0) / 100, r.color || loadColor((r.pct || 0) / 100), txt);
       c.font = '13px "Microsoft YaHei",sans-serif';
-      c.fillStyle = '#9db884';
+      c.fillStyle = '#c9bda6';
       c.textAlign = 'center';
       c.fillText(String(r.label || '').replace(/ms|%/g, ''), W - 44, cy + 32);
       c.textAlign = 'left';
@@ -390,7 +449,7 @@ export class Chicken {
     // 左侧三行数据 + 底部机型行（灰色小字）
     const rows = i.rows || [];
     c.font = '17px Consolas,"Microsoft YaHei",monospace';
-    c.fillStyle = '#cfe8b0';
+    c.fillStyle = '#e6dcc6';
     c.fillText(String(rows[0] || ''), 16, 56);
     c.fillText(String(rows[1] || ''), 16, 86);
     c.fillText(String(rows[2] || ''), 16, 116);
@@ -398,7 +457,7 @@ export class Chicken {
     const used = this.chipRow(c, W - 60, 140.5, b);
     let typeLine = String(rows[3] || '');
     c.font = '14px "Microsoft YaHei",sans-serif';
-    c.fillStyle = '#9db884';
+    c.fillStyle = '#c9bda6';
     const maxW = W - 32 - (used ? used + 10 : 0);
     while (typeLine.length > 4 && c.measureText(typeLine).width > maxW) typeLine = typeLine.slice(0, -2);
     if (typeLine) c.fillText(typeLine, 16, 142);
@@ -413,12 +472,12 @@ export class Chicken {
     const i = this.info || {};
     c.clearRect(0, 0, W, H);
     // 底卡色与参考站完全一致（探针鸡/网站鸡 0.6）
-    c.fillStyle = 'rgba(15,25,10,0.6)';
+    c.fillStyle = 'rgba(38,32,24,0.72)';
     roundRect(c, 2, 2, W - 4, H - 4, 16); c.fill();
 
     this.drawFlag(c, i.code, 14, 12, 42, 28, '🌐');
 
-    c.fillStyle = '#fff';
+    c.fillStyle = '#f6eeda';
     c.font = 'bold 22px "Microsoft YaHei","PingFang SC",sans-serif';
     c.textBaseline = 'middle';
     let name = String(i.title || '');
@@ -435,7 +494,7 @@ export class Chicken {
     const used = this.chipRow(c, W - 14, 60.5, b);
     let sub = String(i.sub || '');
     c.font = '13px Consolas,monospace';
-    c.fillStyle = '#9db884';
+    c.fillStyle = '#c9bda6';
     const maxW = W - 32 - (used ? used + 8 : 0);
     while (sub.length > 6 && c.measureText(sub).width > maxW) sub = sub.slice(0, -2);
     if (sub) c.fillText(sub, 16, 88);
@@ -449,12 +508,12 @@ export class Chicken {
     const c = this.plateCtx, W = this.plate.w, H = this.plate.h;
     const i = this.info || {};
     c.clearRect(0, 0, W, H);
-    c.fillStyle = 'rgba(15,25,10,0.55)';      // 玩家牌：与参考站 Chicken 牌一致
+    c.fillStyle = 'rgba(38,32,24,0.66)';      // 玩家牌：暖棕玻璃
     roundRect(c, 2, 2, W - 4, H - 4, 14); c.fill();
 
     this.drawFlag(c, i.code, 12, 10, 40, 27, '🐔');
 
-    c.fillStyle = '#fff';
+    c.fillStyle = '#f6eeda';
     c.font = 'bold 21px "Microsoft YaHei","PingFang SC",sans-serif';
     c.textBaseline = 'middle';
     let name = String(i.title || '');

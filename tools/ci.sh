@@ -169,7 +169,7 @@ fi
 # 两边一旦漂移，卡片就会骗人。所以逐个点名核对（数字按数值比：60 与 60.0 算一致）。
 GOOSEOUT="$($PY - <<'PYEOF'
 import re
-js = open('js/goose.js', encoding='utf-8').read()
+js = open('js/creatures.js', encoding='utf-8').read()
 sv = open('server/farm_server.py', encoding='utf-8').read()
 pairs = [('maxHp', 'GOOSE_HP'), ('chaseR', 'GOOSE_CHASE_R'), ('leash', 'GOOSE_LEASH'),
          ('peckR', 'GOOSE_PECK_R'), ('dmg', 'GOOSE_DMG'), ('cd', 'GOOSE_CD'), ('fleeT', 'GOOSE_FLEE_T')]
@@ -185,14 +185,15 @@ print(' '.join(bad))
 PYEOF
 )"
 if [ -z "$GOOSEOUT" ]; then
-  ok "大白鹅的数值前后端一致（js/goose.js 的 GOOSE 与 server 的 GOOSE_* 逐个核对）"
+  ok "大白鹅的数值前后端一致（js/creatures.js 的 GOOSE 与 server 的 GOOSE_* 逐个核对）"
 else
   bad "大白鹅数值前后端不一致：$GOOSEOUT"
 fi
 # 看门狗：同一套核对（js/dog.js 的 DOG 与 server 的 DOG_*）
 DOGOUT="$($PY - <<'PYEOF'
 import re
-js = open('js/dog.js', encoding='utf-8').read()
+js = open('js/creatures.js', encoding='utf-8').read()
+js = js[js.index('export const DOG'):]   # 只看 DOG 段，别把上面 GOOSE 的 cd/dmg 算进来
 sv = open('server/farm_server.py', encoding='utf-8').read()
 pairs = [('sense', 'DOG_SENSE'), ('biteR', 'DOG_BITE_R'), ('dmg', 'DOG_DMG'),
          ('cd', 'DOG_CD'), ('run', 'DOG_RUN')]
@@ -206,7 +207,7 @@ print(' '.join(bad))
 PYEOF
 )"
 if [ -z "$DOGOUT" ]; then
-  ok "看门狗的数值前后端一致（js/dog.js 的 DOG 与 server 的 DOG_* 逐个核对）"
+  ok "看门狗的数值前后端一致（js/creatures.js 的 DOG 与 server 的 DOG_* 逐个核对）"
 else
   bad "看门狗数值前后端不一致：$DOGOUT"
 fi

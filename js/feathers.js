@@ -19,9 +19,12 @@ function featherTexture() {
 }
 
 export class Feathers {
-  constructor(scene) {
+  /** @param {{calm?: boolean}} [opts] calm（prefers-reduced-motion）：不建粒子池，burst 变空操作 */
+  constructor(scene, opts = {}) {
     this.scene = scene;
     this.pool = [];
+    this.enabled = opts.calm !== true;
+    if (!this.enabled) { this.tex = null; return; }   // 省掉 80 个 Sprite + 一张贴图
     const tex = featherTexture();
     this.tex = tex;
     for (let i = 0; i < 80; i++) {
@@ -37,6 +40,7 @@ export class Feathers {
 
   /** @param {THREE.Vector3} pos 炸毛位置 @param {number} n 数量 @param {number} tint 颜色 */
   burst(pos, n = 9, tint = 0xffffff) {
+    if (!this.enabled) return;
     let used = 0;
     for (const f of this.pool) {
       if (f.life > 0) continue;
@@ -57,6 +61,7 @@ export class Feathers {
   }
 
   update(dt) {
+    if (!this.enabled) return;
     for (const f of this.pool) {
       if (f.life <= 0) continue;
       f.life -= dt;
@@ -71,6 +76,7 @@ export class Feathers {
   }
 
   dispose() {
+    if (!this.tex) { this.pool = []; return; }
     for (const f of this.pool) { this.scene.remove(f.s); f.s.material.dispose(); }
     this.tex.dispose();
     this.pool = [];
@@ -97,9 +103,12 @@ function dustTexture() {
 }
 
 export class Dust {
-  constructor(scene) {
+  /** @param {{calm?: boolean}} [opts] calm（prefers-reduced-motion）：不建粒子池，puff 变空操作 */
+  constructor(scene, opts = {}) {
     this.scene = scene;
     this.pool = [];
+    this.enabled = opts.calm !== true;
+    if (!this.enabled) { this.tex = null; return; }   // 省掉 48 个 Sprite + 一张贴图
     const tex = dustTexture();
     this.tex = tex;
     for (let i = 0; i < 48; i++) {
@@ -115,6 +124,7 @@ export class Dust {
 
   /** @param {THREE.Vector3} pos 起尘位置（脚边） @param {number} n 数量 @param {number} power 力度（1=扇翅，0.6=落地） */
   puff(pos, n = 7, power = 1) {
+    if (!this.enabled) return;
     let used = 0;
     for (const d of this.pool) {
       if (d.life > 0) continue;
@@ -136,6 +146,7 @@ export class Dust {
   }
 
   update(dt) {
+    if (!this.enabled) return;
     for (const d of this.pool) {
       if (d.life <= 0) continue;
       d.life -= dt;
@@ -149,6 +160,7 @@ export class Dust {
   }
 
   dispose() {
+    if (!this.tex) { this.pool = []; return; }
     for (const d of this.pool) { this.scene.remove(d.s); d.s.material.dispose(); }
     this.tex.dispose();
     this.pool = [];

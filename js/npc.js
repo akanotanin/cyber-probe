@@ -47,7 +47,7 @@ export class Npc {
     this.ring = new THREE.Mesh(
       new THREE.RingGeometry(0.72, 0.96, 28),
       new THREE.MeshBasicMaterial({
-        color: 0xff4a2a, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide,
+        color: 0xff4a2a, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
       }),
     );
     this.ring.rotation.x = -Math.PI / 2;
@@ -66,7 +66,7 @@ export class Npc {
     this.chicken.setInfo(info);
     // 失联（探针离线 / 探测点一台都没数据）→ 直接躺尸；恢复后自己站起来
     this.chicken.setLimp(info.online === false);
-    if (this.chicken.hp !== this.hp) this.chicken.setHp(this.hp);
+    if (Math.round(this.hp) !== this.chicken.hp) this.chicken.setHp(this.hp);
   }
 
   probeInfo(nowT) {
@@ -120,7 +120,7 @@ export class Npc {
     return {
       kind: 'web', online: t.n > 0, hot: false,
       title: t.name || cfg.name || `探测#${this.taskId}`,
-      // 图标 = 这个探测点 IP 所在地的国旗（tools/gen_config.py 在生成时解析 + 查库，只导出两个字母的码）。
+      // 图标 = 这个探测点 IP 所在地的国旗（config.js 里只存两个字母的码）。
       // 哪吒的服务监控是多个 Agent 一起探，没有单一探测点 → 用 🌐。
       code: cfg.flag || '🌐',
       // 只给"在测多少 / 丢包"这类统计，不给探测目标域名（隐私约定）

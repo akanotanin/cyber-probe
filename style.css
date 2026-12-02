@@ -1,22 +1,28 @@
 :root{
   --wood:#8a5a2b; --wood-d:#5f3c1a; --cream:#fff8e7; --grass:#7ec850;
   --ink:#2b1d10; --hot:#ff5a3c; --ok:#3fbf5f; --warn:#e8a33d;
-  --glass:rgba(20,30,15,.55);      /* 深绿玻璃：HUD 统一底色 */
-  --accent:#ffd95e;                /* 强调黄 */
-  --sub:#cfe8b0; --dim:#9db884;    /* 次级/弱化文字 */
+  --glass:rgba(38,32,24,.62);      /* 暖棕玻璃：和场景的木料/土路同色系 */
+  --accent:#f0cf8f;                /* 麦金强调色（原来是纯黄，太跳） */
+  --sub:#e8dfc8; --dim:#bfb49a;    /* 次级/弱化文字（麦白，和玻璃同族） */
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;overflow:hidden;background:#9fd6ff;
   font:14px/1.45 "Microsoft YaHei","PingFang SC","Segoe UI",system-ui,sans-serif;color:var(--cream)}
 #app{position:fixed;inset:0}
+/* 暗角已挪到后处理（post.js），这里不再叠一层 */
 /* ⚠ 只作用于 3D 画布：写成 `canvas{}` 会把详情抽屉里的曲线画布也一起 opacity:0（用户报过「小鸡信息不显示」） */
 #app>canvas{display:block;opacity:0;transition:opacity .28s ease}
-/* 首屏等待条：精细模型到位前的过渡（不显示 3D 画布，免得先看到一批自建道具再被替换） */
-#boot{position:fixed;inset:0;z-index:15;pointer-events:none;display:flex;align-items:center;justify-content:center;
-  background:linear-gradient(#a8d8f0,#cfe9c4);color:#2f4520;font-size:15px;font-weight:700;
-  letter-spacing:.5px;transition:opacity .28s ease}
-#boot span{padding:10px 18px;border-radius:999px;background:rgba(255,255,255,.55);
-  box-shadow:0 2px 10px rgba(20,40,10,.12)}
+/* 首屏：精细模型到位前的过渡（不显示 3D 画布，免得先看到一批自建道具再被替换）
+   里面是像素载入动画（js/loading.js）：216×128 的画布 + 一行小字，玻璃层是画布自己的奶油边，
+   所以这里只铺一层渐变的底，不再画胶囊。 */
+#boot{position:fixed;inset:0;z-index:15;pointer-events:auto;display:flex;align-items:center;justify-content:center;
+  background:linear-gradient(#8fbfe0,#e6efdc);color:#2f4520;
+  transition:opacity .28s ease}
+#boot .ld-stage{display:grid;justify-items:center;gap:10px}
+#ld-canvas{display:block;image-rendering:pixelated}
+#boot .ld-tip{margin:0;font-size:12px;font-weight:700;letter-spacing:.18em;color:#4a5c34;
+  opacity:0;transition:opacity .5s ease .2s;text-shadow:0 1px 0 rgba(255,255,255,.5)}
+body.ld-ready #boot .ld-tip{opacity:1}
 #boot.done{opacity:0;pointer-events:none}
 .hidden{display:none !important}
 .tnum{font-variant-numeric:tabular-nums}
@@ -24,7 +30,35 @@ html,body{margin:0;height:100%;overflow:hidden;background:#9fd6ff;
 /* （原来的整屏操作说明遮罩已按用户要求移除，操作提示改为底部中置一条 #hint） */
 
 /* ---------- HUD ---------- */
-#hud{position:fixed;inset:0;pointer-events:none;z-index:20}
+/* ⚠ HUD 要等首屏揭幕后才淡入：载入幕布（#boot, z-index 15）盖不住它（#hud 是 20），
+   以前统计卡/啄倒榜/血量卡/底部提示从第一帧就浮在像素载入动画上面（用户报过）。
+   用 body.ready 开关 —— 由 main.js 的 doReveal 置上（加载失败路径也会放开），
+   保证正常揭幕与异常路径都不会把 HUD 永久藏起来。
+   visibility 配合 opacity：淡出期间就不能被点到，也进不了 Tab 序。 */
+#hud{position:fixed;inset:0;pointer-events:none;z-index:20;
+  opacity:0;visibility:hidden;
+  transition:opacity .34s ease, visibility 0s linear .34s}
+body.ready #hud{opacity:1;visibility:visible;
+  transition:opacity .34s ease .1s, visibility 0s}
+body.is-locked #hud{opacity:0;visibility:hidden;transition:none}   /* 锁屏时别让 HUD 闪一下 */
+
+/* ---------- 无 3D 降级（js/list-only.js）：只留顶栏读数 + 探针列表 ---------- */
+/* 3D 起不来时农场画布/幕布/血量卡/啄倒榜/操作提示/触屏按钮都没有意义，收起来。
+   「暴躁鸡」留着：它仍然是数据（CPU/内存超阈值的机器数）；「访客」藏掉（没有联机，写「1 鸡」只会让人困惑）。 */
+body.no-3d #app,body.no-3d #boot,body.no-3d #me,body.no-3d #board,
+body.no-3d #hint,body.no-3d #touch{display:none}
+body.no-3d #topbar .stat.dim{display:none}
+#no3d{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:30;
+  width:min(420px,86vw);padding:18px 20px;border-radius:14px;text-align:center;
+  background:var(--glass);backdrop-filter:blur(6px);box-shadow:0 10px 30px rgba(0,0,0,.25);
+  pointer-events:auto}
+#no3d b{display:block;font-size:16px;margin-bottom:6px;color:var(--accent)}
+#no3d p{margin:0 0 14px;font-size:13px;line-height:1.6;color:#e8f0da}
+#no3d button{font:inherit;font-weight:700;color:#2f4520;background:var(--accent);
+  border:0;border-radius:9px;padding:9px 16px;cursor:pointer}
+#no3d button:hover{filter:brightness(1.06)}
+#no3d button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+
 #hud button{pointer-events:auto}
 /* HUD 的卡片/提示要自己接住事件：否则触摸/点击会穿透到 canvas，变成“点选场上的鸡/锁定视角” */
 #topbar,#me,#hint,#feed,#banner{pointer-events:auto}
@@ -46,6 +80,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:#9fd6ff;
   padding:10px 14px;border-radius:10px;background:var(--glass);backdrop-filter:blur(4px);
   font-size:13px;color:#fff;pointer-events:auto;cursor:pointer}
 #board h3{margin:0 0 6px;font-size:13px;font-weight:700;color:var(--accent)}
+/* 标题里的按钮：外观跟原来的 h3 一致（它只是把「可点」这件事交给按钮语义） */
+#board h3 button{margin:0;padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer}
+#board h3 button:focus-visible{outline:2px solid rgba(255,215,102,.7);outline-offset:2px;border-radius:4px}
 #board.collapsed h3{margin-bottom:0}
 #board.collapsed #board-rows{display:none}
 #board .row{display:flex;justify-content:space-between;gap:16px;line-height:1.7}
@@ -69,7 +106,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#9fd6ff;
 /* 网络榜：最差的那台飘红 */
 #net-rows .row{display:grid;grid-template-columns:1fr 46px 34px;align-items:center;gap:6px;
   font-size:12px;padding:3px 4px;border-radius:8px}
-#net-rows .row .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#net-rows .row .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #net-rows .row b{font-variant-numeric:tabular-nums;text-align:right;color:var(--accent)}
 #net-rows .row .loss{color:#e8a33d;font-variant-numeric:tabular-nums;text-align:right;font-size:11px}
 #net-rows .row canvas{grid-column:1 / -1;width:100%;height:20px;display:block;opacity:.9}
@@ -136,7 +173,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#9fd6ff;
 .tab.on{background:rgba(255,215,102,.22);border-color:rgba(255,215,102,.55);color:#ffe08a}
 /* 资源页六张图：两列三排（窄屏一列） */
 .chart-grid{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px}
-.cpanel{position:relative;border:1px solid rgba(207,232,176,.12);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,.03)}
+.cpanel{position:relative;border:1px solid rgba(207,232,176,.12);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,.03);min-width:0}
 /* 图表的鼠标浮框（kanso 那种：竖线 + 时间 + 各线数值） */
 .cpanel .ctip{position:absolute;z-index:5;pointer-events:none;padding:6px 9px;border-radius:8px;
   background:rgba(12,18,8,.94);border:1px solid rgba(207,232,176,.22);font-size:11px;color:#e8f2d8;
@@ -268,12 +305,12 @@ body.touch #me{bottom:calc(154px + env(safe-area-inset-bottom))}
 #plist .sheet > .note{padding:0 16px 12px}   /* 只给页脚那条；detail/空态里的 .note 不要额外缩进 */
 
 /* 节点卡片：名字 / 状态 / CPU·内存·磁盘 / 网速 / 今日流量 / 延迟 / 在线时长 */
-.pcard{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:10px;
+.pcard{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:10px;min-width:0;
   border:1px solid rgba(207,232,176,.14);background:rgba(255,255,255,.045);color:var(--cream);
   font:inherit;text-align:left;cursor:pointer;transition:background .15s,border-color .15s}
 .pcard:hover{background:rgba(255,215,102,.10);border-color:rgba(255,215,102,.45)}
 .pcard:focus-visible{outline:2px solid rgba(255,215,102,.7);outline-offset:2px}
-.pcard.off{opacity:.62}
+.pcard.off{opacity:.82}                 /* 离线卡片压暗一档；.62 会把次级文字压到 3.3:1（AA 要求 4.5） */
 .phead{display:flex;align-items:center;gap:7px;min-width:0}
 .phead .fl{width:20px;height:14px;object-fit:cover;border-radius:2px;flex:none;background:rgba(255,255,255,.12)}
 .phead .fl.emoji{width:auto;font-size:14px;line-height:1;background:none}
@@ -290,6 +327,20 @@ body.touch #me{bottom:calc(154px + env(safe-area-inset-bottom))}
 .pfoot{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--sub);
   font-variant-numeric:tabular-nums}
 .pfoot .hi{color:var(--accent)}
+/* 网络信息收成一块：网速 + 今日流量一排，三网延迟/丢包一排；顶部细线把它和资源条分开 */
+.pnetbox{display:flex;flex-direction:column;gap:5px;margin-top:1px;padding-top:7px;
+  border-top:1px solid rgba(207,232,176,.12)}
+.pfoot.pio{gap:2px 6px;font-size:10.5px;flex-wrap:wrap}
+.pfoot.pio>span{min-width:0;white-space:nowrap}
+.pfoot .ptoday{color:var(--sub)}
+.pfoot.pnet{gap:2px 6px;font-size:10.5px;color:#cbb894;flex-wrap:wrap}
+.pfoot.pnet .net{display:inline-flex;align-items:baseline;gap:3px;min-width:0;white-space:nowrap}
+.pfoot.pnet .net b{font-weight:600;color:#d8c39a}
+.pfoot.pnet .net span{color:#e8f0da;font-variant-numeric:tabular-nums}
+.pfoot.pnet .net em{font-style:normal;color:#9db884;font-variant-numeric:tabular-nums}
+.pfoot.pnet .net em.warn{color:#e8a33d}
+.pfoot.pnet .net em.bad{color:#ff8f6b}
+.pfoot.pnet .net em.none{color:#a9c08d}
 .pre{font-size:11px;color:#cbb894;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 @media (max-width:900px){
@@ -302,7 +353,7 @@ body.touch #me{bottom:calc(154px + env(safe-area-inset-bottom))}
   #plist h3{font-size:13px}
   #plist-sum{font-size:11px}
   #plist-admin{font-size:11px;padding:3px 8px}
-  #plist-body{grid-template-columns:1fr;padding:10px 12px;gap:8px}
+  #plist-body{grid-template-columns:minmax(0,1fr);padding:10px 12px;gap:8px}
   #plist-detail{padding:10px 12px calc(16px + env(safe-area-inset-bottom))}
   #tools button,#tools a{width:30px;height:28px;font-size:14px}
   #tools{margin-top:4px;padding-top:4px}

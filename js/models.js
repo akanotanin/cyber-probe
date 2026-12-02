@@ -1,20 +1,27 @@
 // 精细低模装饰：模型从本站 vendor/models/ 读（安装时由 tools/fetch_models.sh 下好）。
 //
 // 为什么不在仓库里放模型文件：
-//   模型库的许可允许在自己的作品里用（可商用免署名），但不允许「再分发模型本体」——
+//   模型库的许可允许在自己的作品里用，但不允许「再分发模型本体」——
 //   所以下载放在安装这一步，仓库里只有脚本与 id 清单。运行时先找自己的域名；
 //   个别没拉到本地的，才回落一次远端（js/model-base.js），下次安装/update 再补。
 //   每个模型仍是超时 + 静默失败：缺文件就保留 js/world.js 里的自建版，不影响可玩性。
 //
 // 尺寸都用模型自带的真实世界米（size_m），这里只做朝向修正：
 //   这批模型的长边在 +z，我们的道具长边在 +x，所以需要 +90° 的朝向修正。
+//
+// v1.4 视觉同步（来自 niwatori 1.4.4）：
+//   · unifyMaterials：模型自带材质统一成 Lambert + 暖色 tint，和自建道具同一套光照语言；
+//   · 冬天给模型朝上的面盖雪（addSnowCap / flushSnowCaps）；
+//   · 关键换装（PLAN）先到先揭幕，纯装饰（DECOR）空闲时再下、后台补上；
+//   · 省流量档（prefs.js → ?lite=1 / Save-Data）跳过纯装饰，只保留关键替换。
 
 import * as THREE from 'three';
 import { MODEL_IDS } from './model-ids.js';
 import { importModel } from './model-base.js';
+import { LITE } from './prefs.js';
+import { addSnowCap, flushSnowCaps } from './world.js';
 
-
-export const PF_VERSION = 8;   // 改这个文件时 +1，方便确认浏览器真的拿到了新代码
+export const PF_VERSION = 9;   // 改这个文件时 +1，方便确认浏览器真的拿到了新代码
 
 /** 替换自建道具：key 必须与 js/world.js 里 buildObstacles() 的 `${type}@${x},${z}` 完全一致 */
 const PLAN = [
@@ -73,6 +80,50 @@ const DECOR = [
   { id: 'porch-log-cabin-d2f3ef', x: 31, z: -9, yaw: 3.83, s: 0.72 },
 ];
 
+// 首屏真正「必须马上到位」的模型 = PLAN 里要替换自建道具的那批（swap）。
+// 纯装饰（DECOR）晚一步再到也不影响第一眼，所以空闲时再下 —— 别和关键模型抢带宽。
+const EAGER_IDS = [...new Set(PLAN.map((p) => p.id))];
+const IDLE_IDS = [...new Set(DECOR.map((p) => p.id))].filter((id) => !EAGER_IDS.includes(id));
+// MODEL_IDS 是「随包分发的模型清单」；上面的分批必须覆盖它（漏一个只是少预热一次，
+// 但说明两处已经不一致了；tools/ci.sh 有一条点名核对的静态门禁）。
+const PLANNED = new Set([...EAGER_IDS, ...IDLE_IDS]);
+for (const id of MODEL_IDS) {
+  // farm-dog-723730 由 js/dog.js 直接 importModel（不在 PLAN/DECOR 里摆位），不算漏
+  if (!PLANNED.has(id) && id !== 'farm-dog-723730') console.warn(`[models] ${id} 在 MODEL_IDS 里但没被 PLAN/DECOR 使用`);
+}
+
+/** v1.4 视觉同步：模型材质统一成 Lambert + 暖色 tint（与自建道具同一套光照语言）。
+ *  同一个源材质只转换一次（草垛/树会复用同一模块的材质），转换结果缓存复用、不破坏共享。 */
+const TINT = new THREE.Color(0xf6efe2);
+const convCache = new WeakMap();
+function unifyMaterials(root) {
+  root.traverse((o) => {
+    if (!o.isMesh || !o.material) return;
+    const conv = (m) => {
+      if (!m || m.isMeshLambertMaterial) return m;
+      let next = convCache.get(m);
+      if (next) return next;
+      next = new THREE.MeshLambertMaterial({
+        map: m.map || null,
+        color: (m.color || new THREE.Color(0xffffff)).clone().multiply(TINT),
+        vertexColors: !!m.vertexColors,
+        transparent: !!m.transparent,
+        opacity: m.opacity === undefined ? 1 : m.opacity,
+        alphaTest: m.alphaTest || 0,
+        side: m.side,
+        depthWrite: m.depthWrite,
+      });
+      if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
+      convCache.set(m, next);
+      return next;
+    };
+    const wasArray = Array.isArray(o.material);
+    const list = wasArray ? o.material : [o.material];
+    const out = list.map(conv);
+    o.material = wasArray ? out : out[0];
+  });
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function withTimeout(p, ms) {
@@ -120,13 +171,28 @@ async function loadOne(id, timeout) {
   const mod = await fetchMod(id, timeout);
   const make = mod.createAsset || mod.default;
   if (typeof make !== 'function') throw new Error('no createAsset');
-  return make();
+  const g = make();
+  unifyMaterials(g);       // v1.4：统一 Lambert + 暖色 tint
+  return g;
 }
 
 // 立刻开跑（不 await）：清单在 js/model-ids.js（index.html 里的 js/prewarm.js 更早就跑了同一份）
 // ?nomodels 时不要预取（main.js 不会调 decorate，下这一堆文件纯属浪费）
-if (typeof location === 'undefined' || !new URLSearchParams(location.search).has('nomodels')) {
-  for (const id of MODEL_IDS) fetchMod(id).catch(() => {});
+const NO_MODELS = typeof location !== 'undefined' && new URLSearchParams(location.search).has('nomodels');
+if (!NO_MODELS) {
+  for (const id of EAGER_IDS) fetchMod(id).catch(() => {});
+  if (!LITE) {
+    const pumpIdle = () => {
+      const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1200));
+      idle(() => { for (const id of IDLE_IDS) fetchMod(id).catch(() => {}); }, { timeout: 3000 });
+    };
+    pumpIdle();
+  }
+}
+
+/** 首屏等待条进度（新载入页有真实进度接口；老页面 / 无动画时静默跳过）。 */
+function progress(ok, total, base, span) {
+  try { window.__NIWATORI_LOAD__?.count?.(ok, total, base, span); } catch { /* 装饰不参与主线 */ }
 }
 
 /**
@@ -144,16 +210,18 @@ export async function decorate(world, scene, groundHeight, opts = {}) {
     if (!o) throw new Error('no prop');
     place(g, o.x, o.z, p.yaw, p.s, groundHeight);
     g.userData.pf = p.id;
+    addSnowCap(g);                          // 冬天：给模型朝上的面盖雪（非冬天是空操作）
     // 模型自带的"能转的部件"（水车的轮子）：挂到 world.spinners，由渲染循环转
     g.traverse((m) => {
       if (world.spinners && m.name === 'wheel') world.spinners.push(m);   // 只认名字正好是 wheel 的组（拖拉机也有 wheel-* 子网格，别一起转）
     });
     scene.add(g);
   }]);
-  const decorJobs = DECOR.map((p) => [p.id, null, async () => {
+  const decorJobs = LITE ? [] : DECOR.map((p) => [p.id, null, async () => {
     const g = await loadOne(p.id, timeout);
     place(g, p.x, p.z, p.yaw, p.s, groundHeight, p.dy || 0);
     g.userData.pf = p.id;
+    addSnowCap(g);
     scene.add(g);
   }]);
 
@@ -164,22 +232,38 @@ export async function decorate(world, scene, groundHeight, opts = {}) {
   window.__pfStart = Math.round(t0);      // decorate 开始时的时间戳（和首帧 FCP 对比用）
   window.__pfLog = [];
   const swapped = new Set();
-  const total = swapJobs.length + decorJobs.length;
-  await Promise.all([...swapJobs, ...decorJobs].map(async ([id, key, job]) => {
+  const swapTotal = swapJobs.length;
+  const decorTotal = decorJobs.length;
+
+  // ★ 只等「要替换自建道具」的那批就揭幕：纯装饰晚到不影响第一眼，别把 showWorld 一起拖住
+  await Promise.all(swapJobs.map(async ([id, key, job]) => {
     try {
       await job();
       ok += 1;
       if (key) swapped.add(key);
       window.__pfLog.push([id, Math.round(performance.now() - t0)]);
-      // 首屏等待条上显示进度，让人知道在等什么（换完/失败都不再更新）
-      const el = document.querySelector('#boot span');
-      if (el) el.textContent = `🐔 正在布置农场 ${ok}/${total}`;
+      progress(ok, swapTotal);              // 载入动画：每个关键模型到位推一格
     } catch { /* 静默：这个道具没拉到 → 下面把它自己的自建版放回来 */ }
   }));
   // 没换上的道具：把自建版放出来（它们一开始是藏着的，见 world.js 的 buildScene）
   for (const p of PLAN) if (!swapped.has(p.key)) world.showFallback(p.key);
-  window.__pfSwapMs = Math.round(performance.now() - t0);   // 从开始加载到全部换完的耗时（调试用）
+  // 关键模型都摆好了 → 把它们的雪合并成一个 mesh（非冬天是空操作）
+  flushSnowCaps(scene);
+  // 模型阶段到此结束：有模型拉不到时 ok < total，按计数推永远到不了顶部，显式收满这一段
+  progress(1, 1, 1);
+  window.__pfSwapMs = Math.round(performance.now() - t0);   // 关键模型换完的耗时（调试用）
   window.__pfModels = ok;            // 调试/断言用：成功摆了几个
+  window.__pfTotal = swapTotal;      // 关键模型应当成功的总数
   window.__pfV = PF_VERSION;
+
+  // 纯装饰：后台继续摆，不阻塞揭幕。
+  Promise.all(decorJobs.map(async ([id, , job]) => {
+    try {
+      await job();
+      window.__pfDecorDone = (window.__pfDecorDone || 0) + 1;
+    } catch { /* 装饰拉不到就算了，不占位也不报错 */ }
+  })).then(() => { flushSnowCaps(scene); }).catch(() => {});   // 装饰的雪晚一步补上
+  window.__pfDecorTotal = decorTotal;
+
   return ok;
 }
