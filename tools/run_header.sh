@@ -407,8 +407,10 @@ NO_GEO=$save_no_geo
 ALLOW_REMOTE_MODELS=$ALLOW_REMOTE_MODELS
 # 模型/国旗源必须落盘：不记的话下次 update 就只能靠「沿用已有资产」，
 # 自建镜像/离线环境的用户一升级就悄悄换成了别处的文件（或者根本下不到）。
-MODEL_SRC=$MODEL_SRC
-FLAG_SRC=$FLAG_SRC
+# ⚠ 写**解析后**的值（$APPDIR/*-cdn 或包内默认源），而不是可能为空的 MODEL_SRC 变量：
+#   否则 farm.conf 里永远是空的，排查时看不出这台机实际在用什么源。
+MODEL_SRC=${RESOLVED_MODEL_SRC:-$MODEL_SRC}
+FLAG_SRC=${RESOLVED_FLAG_SRC:-$FLAG_SRC}
 KEEP_ASSETS=$KEEP_ASSETS
 EOF
   chmod 644 "$SETTINGS"
@@ -527,6 +529,7 @@ EOF
   if [ -n "${MODEL_SRC:-}" ]; then
     printf '%s\n' "$MODEL_SRC" > "$APPDIR/model-cdn"
     chmod 644 "$APPDIR/model-cdn"
+    RESOLVED_MODEL_SRC="$MODEL_SRC"      # 给 save_settings 用（它写 farm.conf 要真实值）
   fi
   # 国旗源也记一份：重装时靠它把 vendor/flags 补回来（不记的话没带环境变量重装就全丢）
   # ⚠ 这里原来判的是环境变量 FLAG_CDN，而 install 传进来的是 FLAG_SRC / $APPDIR/flag-cdn
@@ -534,6 +537,7 @@ EOF
   if [ -n "${FLAG_SRC:-}${FLAG_CDN:-}" ]; then
     printf '%s\n' "${FLAG_SRC:-$FLAG_CDN}" > "$APPDIR/flag-cdn"
     chmod 644 "$APPDIR/flag-cdn"
+    RESOLVED_FLAG_SRC="${FLAG_SRC:-$FLAG_CDN}"
   fi
   say "  玩法：大白鹅 ${GEESE} 只 · 看门狗 ${DOGS} 只 · 网站鸡 $([ "$SHOW_WEB" = 1 ] && echo 显示 || echo 隐藏) · 暴躁阈值 CPU>${HOT_CPU}% 内存>${HOT_MEM}% · 上限 ${HOT_MAX:-0}"
 }
@@ -1504,6 +1508,7 @@ do_install() {
     say "  MOUNT=$MOUNT  FARM_PATH=$FARM_PATH  WS_PORT=$WS_PORT  DOMAIN=${DOMAIN:-（自动探测）}"
     say "  GEESE=$GEESE  DOGS=$DOGS  SHOW_WEB=$SHOW_WEB  HOT_CPU=$HOT_CPU  HOT_MEM=$HOT_MEM  HOT_MAX=$HOT_MAX"
     say "  SETTINGS=$SETTINGS  WEBROOT=$WEBROOT  APPDIR=$APPDIR  SOURCE=${HUB_KIND:-auto}"
+    say "  MODEL_SRC=${MODEL_SRC:-（由 $APPDIR/model-cdn 或包内默认源决定）}  FLAG_SRC=${FLAG_SRC:-（同上）}  KEEP_ASSETS=$KEEP_ASSETS"
     return 0
   fi
   need_root
