@@ -931,7 +931,7 @@ const flags = await evalJS(`(async () => {
     for (let i = 3; i < d.length; i += 4) if (d[i] > 12) n++;
     return n / (w * h);
   };
-  const waitFlag = async (ch) => {             // flagcdn 的图是异步加载的，加载完会重画名牌
+  const waitFlag = async (ch) => {             // 国旗图是异步加载的，加载完会重画名牌
     for (let i = 0; i < 40; i++) {
       if (cover(ch, 15, 13, 40, 26) > 0.6) return true;
       await new Promise(r => setTimeout(r, 150));

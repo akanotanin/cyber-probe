@@ -274,8 +274,11 @@ load_settings() {
       NGINX_CONF) f_nginx_conf="$v" ;;
       MONITOR_DB) f_monitor_db="$v"; [ "$CLI_MONITOR_DB" = 1 ] || MONITOR_DB="$v" ;;
       NO_GEO) f_no_geo="$v"; [ "${CLI_NO_GEO:-0}" = 1 ] || NO_GEO="$v" ;;
-      MODEL_SRC) [ "${CLI_MODEL_SRC:-0}" = 1 ] || MODEL_SRC="$v" ;;
-      FLAG_SRC)  [ "${CLI_FLAG_SRC:-0}" = 1 ] || FLAG_SRC="$v" ;;
+      # ⚠ MODEL_SRC / FLAG_SRC 不从这里读：它们是**派生值**，唯一权威来源是
+      #   $APPDIR/model-cdn、$APPDIR/flag-cdn（由 write_options 落盘）+ 本次命令行。
+      #   从 farm.conf 读回来会造成「存储里的旧值盖过用户刚改的镜像地址」
+      #   （2026-12-03 真机实测：自建镜像被包内默认值顶掉）。
+      #   farm.conf 里仍会写这两行，只是为了人肉可读/排查。
       KEEP_ASSETS) [ "${CLI_KEEP_ASSETS:-0}" = 1 ] || KEEP_ASSETS="$v" ;;
       ALLOW_REMOTE_MODELS) [ "$CLI_ALLOW_REMOTE" = 1 ] || ALLOW_REMOTE_MODELS="$v" ;;
     esac
@@ -1252,25 +1255,32 @@ gen_config() {
   fi
 }
 
+# 源地址的查找顺序（模型与国旗同一套）：
+#   ① 本次命令行 --model-source / --flag-source
+#   ② 环境变量 MODEL_CDN / FLAG_CDN
+#   ③ 这台机器上次安装记下的 $APPDIR/model-cdn、$APPDIR/flag-cdn
+#      ★ 必须排在包内默认值之前：否则用户配了自建镜像，升一次级就被换回包内的源
+#   ④ 发布包载荷里带的默认源（tools/.model-cdn、tools/.flag-cdn）
+#   ⑤ 都没有 → 空（下不到，安装结束显式告警，并靠 install_site 的「沿用已有资产」兜底）
+# ⚠ 包内那份不进仓库（.gitignore），只由 pack_run.sh 从本机文件打进载荷；
+#   仓库正文与 README 里不出现源站名。
+_asset_src() {   # _asset_src <包内文件名> <APPDIR 落盘文件名>
+  local pkg="$WORK/tools/$1" saved="$APPDIR/$2"
+  if [ -f "$saved" ]; then head -1 "$saved" | tr -d '\r\n '; return; fi
+  if [ -f "$pkg" ]; then head -1 "$pkg" | tr -d '\r\n '; return; fi
+  printf ''
+}
+
 model_src() {
-  # 优先级：--model-source > 环境变量 MODEL_CDN > 包里 tools/.model-cdn（发布包**不含**）
-  #        > 上次安装落盘的 $APPDIR/model-cdn > 空（空 = 下不到，安装结束会显式告警）
-  # ⚠ 源 URL 不进公开产物：所以发布包里没有 .model-cdn，第三方安装要么自带源，
-  #   要么靠「沿用已有资产」这条路（见 install_site）——两者都没有才告警。
   if [ -n "${MODEL_SRC:-}" ]; then printf '%s' "$MODEL_SRC"; return; fi
   if [ -n "${MODEL_CDN:-}" ]; then printf '%s' "$MODEL_CDN"; return; fi
-  if [ -f "$WORK/tools/.model-cdn" ]; then head -1 "$WORK/tools/.model-cdn" | tr -d '\r\n '; return; fi
-  # 上次安装落盘的模型源：config 模式下 $WORK 里没有开发机设置，也要能沿用（否则会被抹成空）
-  if [ -f "$APPDIR/model-cdn" ]; then head -1 "$APPDIR/model-cdn" | tr -d '\r\n '; return; fi
-  printf ''
+  _asset_src .model-cdn model-cdn
 }
 
 flag_src() {
   if [ -n "${FLAG_SRC:-}" ]; then printf '%s' "$FLAG_SRC"; return; fi
   if [ -n "${FLAG_CDN:-}" ]; then printf '%s' "$FLAG_CDN"; return; fi
-  if [ -f "$WORK/tools/.flag-cdn" ]; then head -1 "$WORK/tools/.flag-cdn" | tr -d '\r\n '; return; fi
-  if [ -f "$APPDIR/flag-cdn" ]; then head -1 "$APPDIR/flag-cdn" | tr -d '\r\n '; return; fi
-  printf ''
+  _asset_src .flag-cdn flag-cdn
 }
 
 install_site() {
@@ -1305,7 +1315,7 @@ install_site() {
       fi
     done
   fi
-  if [ -f "$WORK/tools/fetch_flags.sh" ]; then
+  if [ -f "$WORK/tools/fetch_flags.sh" ] && [ "${SKIP_ASSET_FETCH:-0}" != 1 ]; then
     local fout
     # ⚠ 必须写成 `x="$(...)"; rc=$?` 之外的形式：set -e 下「赋值 + 失败的命令替换」
     #   直接终止整个 install（脚本还没到告警那行就死了）。用 `|| rc=$?` 接住。
@@ -1318,7 +1328,7 @@ install_site() {
       ASSETS_OK=0
     fi
   fi
-  if [ -f "$WORK/tools/fetch_models.sh" ]; then
+  if [ -f "$WORK/tools/fetch_models.sh" ] && [ "${SKIP_ASSET_FETCH:-0}" != 1 ]; then
     local mout
     local mrc=0
     mout="$(MODEL_CDN="$msrc" bash "$WORK/tools/fetch_models.sh" "$stage/vendor/models" 2>&1)" || mrc=$?
@@ -2072,7 +2082,7 @@ do_selftest() {
     rm -rf "$keep_web"; mkdir -p "$keep_web/vendor/models" "$keep_web/vendor/flags"
     printf 'MODEL\n' > "$keep_web/vendor/models/farm-dog-723730.js"
     printf 'FLAG\n'  > "$keep_web/vendor/flags/cn.png"
-    if WEBROOT="$keep_web"; KEEP_ASSETS=1; model_src() { printf ''; }; flag_src() { printf ''; }; \
+    if WEBROOT="$keep_web"; KEEP_ASSETS=1; SKIP_ASSET_FETCH=1; model_src() { printf ''; }; flag_src() { printf ''; }; \
        install_site >/dev/null 2>&1 \
        && [ -s "$keep_web/vendor/models/farm-dog-723730.js" ] \
        && [ -s "$keep_web/vendor/flags/cn.png" ]; then
@@ -2097,7 +2107,7 @@ do_selftest() {
     # (3c3) 反向：--no-keep-assets 时不该沿用（用户明确要求换一批资产）
     rm -rf "$keep_web"; mkdir -p "$keep_web/vendor/models"
     printf 'MODEL\n' > "$keep_web/vendor/models/farm-dog-723730.js"
-    if WEBROOT="$keep_web"; KEEP_ASSETS=0; model_src() { printf ''; }; flag_src() { printf ''; }; \
+    if WEBROOT="$keep_web"; KEEP_ASSETS=0; SKIP_ASSET_FETCH=1; model_src() { printf ''; }; flag_src() { printf ''; }; \
        install_site >/dev/null 2>&1 && [ ! -e "$keep_web/vendor/models/farm-dog-723730.js" ]; then
       chk 1 "--no-keep-assets 会真的不沿用旧资产"
     else

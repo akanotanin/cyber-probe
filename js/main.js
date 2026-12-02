@@ -216,7 +216,7 @@ function rebuildCamBlockers() {
     if (sz.y < 1.7 || sz.x > 30 || sz.z > 30) return;
     if (Math.max(sz.x, sz.z) < 1.2) return;
     bb.setFromObject(o);
-    // 记下"根节点"：polyfork 的模型是 Group（鸡舍=一面墙一个 mesh），只淡一片墙很奇怪，
+    // 记下"根节点"：精细模型是 Group（鸡舍=一面墙一个 mesh），只淡一片墙很奇怪，
     // 所以整组一起淡。根 = scene 的直接子节点。
     let root = o;
     while (root.parent && root.parent !== scene) root = root.parent;
