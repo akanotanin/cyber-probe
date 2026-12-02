@@ -118,13 +118,31 @@ sudo bash cyber-probe.run install --source nezha  --hub-port 8008
 完整参数见 `sudo bash cyber-probe.run --help`。  
 启用 `--allow-remote-models` 时，还要把模型源域名加入反代模板的 CSP `script-src`（默认 CSP 只允许本站脚本）。
 
+## 升级
+
+```bash
+sudo bash cyber-probe.run update      # 下载最新包（先校验 sha256）→ 用现有设置重装
+```
+
+`update` 会沿用 `/etc/cyber-probe/farm.conf` 里的全部设置，并**自动沿用站点现有的
+`vendor/models`、`vendor/flags`** —— 这两样按模型许可不能随包分发，只能安装时下载。
+
+- 如果你有自建镜像或离线环境，指定下载源（也可写进安装机上 `/opt/cyber-probe/model-cdn`、
+  `/opt/cyber-probe/flag-cdn`，之后 `update` 会一直沿用）：
+  ```bash
+  sudo bash cyber-probe.run install --model-source https://<你的模型源>/ --flag-source https://<你的国旗源>/
+  ```
+- 确实想换一批资产、不要旧的：加 `--no-keep-assets`。
+- 安装结束若提示「模型/国旗没有全部到位」，说明有文件没下到，站点会用内置方块道具顶替 —— 
+  按提示补源后重跑一次 `install` 即可，不影响已有部署。
+
 ## 常用命令
 
 | 命令 | 作用 |
 | --- | --- |
 | `status` | 单元／端口／站点／API／WS 探活 |
 | `config` | 改玩法参数并重启 |
-| `update` | 下载最新发布包（先校验 sha256）并升级 |
+| `update` | 下载最新发布包（先校验 sha256）并升级（沿用设置与既有模型/国旗） |
 | `selftest` | 兼容性自测 |
 | `restart` / `logs [n]` / `test` | 重启 / 看日志 / 跑服务端自测 |
 | `uninstall` | 停服、删单元、备份静态站、摘反代块 |

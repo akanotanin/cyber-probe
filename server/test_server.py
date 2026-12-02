@@ -450,7 +450,10 @@ def main():
             if nid in prev:
                 path[nid] = path.get(nid, 0.0) + math.hypot(nx - prev[nid][0], nz - prev[nid][1])
             prev[nid] = (nx, nz)
-    moves = {k: round(v, 2) for k, v in path.items()}
+    # ⚠ 看门狗（d…）按设计是「蹲在家里等人靠近」，没有暴躁鸡可追时 30 秒一动不动是正确行为，
+    #   不能算成「杵着不动」。这条断言要的是探针鸡/网站鸡（n…/t…）的漫游——2026-12-03 实测：
+    #   d1 恒为 0.0m，导致这条断言在没有任何真实访客的隔离实例上也稳定假红。
+    moves = {k: round(v, 2) for k, v in path.items() if not str(k).startswith('d')}
     idle = {k: v for k, v in moves.items() if v < 2.0 and k not in downed}
     check('探针鸡/网站鸡 30 秒内都真的走过（走走停停，不是杵着不动）', bool(moves) and not idle,
           f'30 秒路程 {moves}' + (f' · 没走的 {idle}' if idle else '')

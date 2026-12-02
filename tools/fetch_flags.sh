@@ -30,8 +30,15 @@ if [ -z "$SRC" ] && [ -f "$ROOT/tools/.flag-cdn" ]; then
   SRC="$(head -1 "$ROOT/tools/.flag-cdn" | tr -d '\r\n ')"
 fi
 if [ -z "$SRC" ]; then
-  echo "· 未配置国旗源（FLAG_CDN 或 tools/.flag-cdn）→ 跳过，名牌用两字母代码" >&2
-  exit 0
+  # 同上：没有源 != 成功。目标目录里已有图就沿用，空目录才算失败（否则升级完国旗会静默全丢）。
+  have="$(ls -A "$DEST" 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "${have:-0}" != 0 ]; then
+    echo "· 未配置国旗源 → 沿用 $DEST 里已有的 $have 面（不重新下载）" >&2
+    exit 0
+  fi
+  echo "✗ 未配置国旗源（--flag-source / FLAG_CDN / .flag-cdn），且 $DEST 是空目录" >&2
+  echo "  → 这次一面国旗都没有，名牌会退回两字母代码。补源后重跑 install 即可。" >&2
+  exit 3
 fi
 case "$SRC" in */) ;; *) SRC="$SRC/" ;; esac
 

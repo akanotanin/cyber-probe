@@ -50,6 +50,11 @@ cp server/farm_server.py server/test_server.py build/pack/server/
 cp tools/nginx_patch.py tools/caddy_patch.py tools/vhost.py tools/cachebust.py tools/gen_config.py tools/fetch_models.sh tools/fetch_flags.sh build/pack/tools/
 # 模型哈希清单（若维护者已生成）：安装时 fetch_models.sh 会按它校验 CDN 文件。
 [ -f tools/models.sha256 ] && cp tools/models.sha256 build/pack/tools/models.sha256 || true
+# ⚠ 模型/国旗的源地址**故意不进包**：源站名与 URL 不许出现在任何发布产物里
+#   （仓库、包、Release 说明都算）。下载源只能由安装者用 --model-source / --flag-source
+#   指定，或预先放在目标机的 /opt/cyber-probe/model-cdn、flag-cdn。
+#   → 所以安装器必须在「拿不到源」时沿用旧站点已有的 vendor/models、vendor/flags，
+#     并且缺文件时显式告警（见 run_header.sh 的 install_site / ASSETS_OK）。
 cp systemd/cyber-probe.service build/pack/systemd/
 $PY tools/gen_config.py --stub --out build/pack/site/js/config.js
 

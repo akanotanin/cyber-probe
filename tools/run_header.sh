@@ -42,6 +42,12 @@ CADDYFILE=""
 PROXY=auto            # nginx | caddy | auto | none
 NO_GEO=0
 ALLOW_REMOTE_MODELS=0  # 1 = 本地模型缺失时允许浏览器回退到模型源（会把第三方 JS 引进同源页面）
+# 模型/国旗的下载源：本体许可不允许随包分发，只能安装时现下。
+# 空 = 依次用 --model-source / --flag-source > tools/.model-cdn（包里没有）> $APPDIR/model-cdn > 空（空则告警）。
+MODEL_SRC=""           # 覆盖模型源（--model-source）
+FLAG_SRC=""            # 覆盖国旗源（--flag-source）
+KEEP_ASSETS=1          # 1 = 换站点目录前把已有的 vendor/models、vendor/flags 搬过去（--no-keep-assets 关）
+ASSETS_OK=1            # fetch 结果汇总：0 = 有东西没到位（安装结束要显式告警，别静默变丑）
 GEESE=""             # 场上放养的 NPC·大白鹅数量（空 = 用默认/上次设置）
 DOGS=""              # 看门狗数量
 SHOW_WEB=1            # 是否出现「网站鸡」
@@ -109,6 +115,9 @@ cyber-probe 一键部署包 —— 把 monitor hub / Komari / 哪吒监控的探
   --mount   path|domain   挂载方式：path=挂在已有站点子路径（默认），domain=独立域名站点
   --settings <路径>       设置文件（默认 /etc/cyber-probe/farm.conf；同机多实例必用）
   --no-geo                生成 config.js 时不查国旗接口（离线/隐私环境）
+  --model-source <URL>    模型下载源（自建镜像或离线环境时指定）
+  --flag-source <URL>     国旗下载源（自建镜像时指定）
+  --no-keep-assets        升级时不沿用旧站点的 vendor/models、vendor/flags（默认沿用）
   --allow-remote-models   允许浏览器在本地模型缺失时从模型源加载（默认关闭：第三方 JS 会进入同源页面）
   --yes, -y               不问任何问题，全用默认值/上次设置
   --dry-run               只打印将要写入的设置，不改系统
@@ -122,6 +131,7 @@ EOF
 }
 
 # CLI 显式给过的项，配置文件不许覆盖它
+CLI_MODEL_SRC=0; CLI_FLAG_SRC=0; CLI_KEEP_ASSETS=0
 CLI_GEESE=0; CLI_DOGS=0; CLI_WEB=0; CLI_HC=0; CLI_HM=0; CLI_HX=0; CLI_PATH=0; CLI_MOUNT=0
 # 自定义安装位置也必须记进设置文件：重装/卸载靠它找回自己那一份，
 # 否则会退回默认名去停服/删目录 —— 同机若还装着默认命名的那份，就会被误删。
@@ -134,7 +144,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --domain|--webroot|--appdir|--service|--port|--hub-port|--source|--komari-url|--nezha-url|--monitor-db|--site-name|\
     --geese|--dogs|--show-web|--hot-cpu|--hot-mem|--hot-max|--path|--mount|--settings|--proxy|\
-    --nginx-conf|--caddyfile)
+    --nginx-conf|--caddyfile|--model-source|--flag-source)
       [ $# -ge 2 ] || die "$1 需要一个值（--help 看用法）" ;;
   esac
   case "$1" in
@@ -163,6 +173,9 @@ while [ $# -gt 0 ]; do
     --nginx-conf) NGINX_CONF="$2"; CLI_NGINX_CONF=1; shift 2 ;;
     --caddyfile) CADDYFILE="$2"; CLI_CADDYFILE=1; shift 2 ;;
     --no-geo) NO_GEO=1; CLI_NO_GEO=1; shift ;;
+    --model-source) MODEL_SRC="$2"; CLI_MODEL_SRC=1; shift 2 ;;
+    --flag-source) FLAG_SRC="$2"; CLI_FLAG_SRC=1; shift 2 ;;
+    --no-keep-assets) KEEP_ASSETS=0; CLI_KEEP_ASSETS=1; shift ;;
     --allow-remote-models) ALLOW_REMOTE_MODELS=1; CLI_ALLOW_REMOTE=1; shift ;;
     --yes|-y) YES=1; INTERACTIVE=0; shift ;;
     --interactive|-i) INTERACTIVE=1; shift ;;
@@ -260,7 +273,10 @@ load_settings() {
       CADDYFILE) f_caddyfile="$v" ;;
       NGINX_CONF) f_nginx_conf="$v" ;;
       MONITOR_DB) f_monitor_db="$v"; [ "$CLI_MONITOR_DB" = 1 ] || MONITOR_DB="$v" ;;
-      NO_GEO) f_no_geo="$v"; [ "$CLI_NO_GEO" = 1 ] || NO_GEO="$v" ;;
+      NO_GEO) f_no_geo="$v"; [ "${CLI_NO_GEO:-0}" = 1 ] || NO_GEO="$v" ;;
+      MODEL_SRC) [ "${CLI_MODEL_SRC:-0}" = 1 ] || MODEL_SRC="$v" ;;
+      FLAG_SRC)  [ "${CLI_FLAG_SRC:-0}" = 1 ] || FLAG_SRC="$v" ;;
+      KEEP_ASSETS) [ "${CLI_KEEP_ASSETS:-0}" = 1 ] || KEEP_ASSETS="$v" ;;
       ALLOW_REMOTE_MODELS) [ "$CLI_ALLOW_REMOTE" = 1 ] || ALLOW_REMOTE_MODELS="$v" ;;
     esac
   done < "$SETTINGS"
@@ -386,6 +402,11 @@ NGINX_CONF=$save_nginx
 MONITOR_DB=$save_monitor_db
 NO_GEO=$save_no_geo
 ALLOW_REMOTE_MODELS=$ALLOW_REMOTE_MODELS
+# 模型/国旗源必须落盘：不记的话下次 update 就只能靠「沿用已有资产」，
+# 自建镜像/离线环境的用户一升级就悄悄换成了别处的文件（或者根本下不到）。
+MODEL_SRC=$MODEL_SRC
+FLAG_SRC=$FLAG_SRC
+KEEP_ASSETS=$KEEP_ASSETS
 EOF
   chmod 644 "$SETTINGS"
 }
@@ -505,8 +526,10 @@ EOF
     chmod 644 "$APPDIR/model-cdn"
   fi
   # 国旗源也记一份：重装时靠它把 vendor/flags 补回来（不记的话没带环境变量重装就全丢）
-  if [ -n "${FLAG_CDN:-}" ]; then
-    printf '%s\n' "$FLAG_CDN" > "$APPDIR/flag-cdn"
+  # ⚠ 这里原来判的是环境变量 FLAG_CDN，而 install 传进来的是 FLAG_SRC / $APPDIR/flag-cdn
+  #   → 用 --flag-source 装完这个文件从来不落盘，下次 update 又变回「没有源」（2026-12-02 实测）
+  if [ -n "${FLAG_SRC:-}${FLAG_CDN:-}" ]; then
+    printf '%s\n' "${FLAG_SRC:-$FLAG_CDN}" > "$APPDIR/flag-cdn"
     chmod 644 "$APPDIR/flag-cdn"
   fi
   say "  玩法：大白鹅 ${GEESE} 只 · 看门狗 ${DOGS} 只 · 网站鸡 $([ "$SHOW_WEB" = 1 ] && echo 显示 || echo 隐藏) · 暴躁阈值 CPU>${HOT_CPU}% 内存>${HOT_MEM}% · 上限 ${HOT_MAX:-0}"
@@ -1230,16 +1253,24 @@ gen_config() {
 }
 
 model_src() {
+  # 优先级：--model-source > 环境变量 MODEL_CDN > 包里 tools/.model-cdn（发布包**不含**）
+  #        > 上次安装落盘的 $APPDIR/model-cdn > 空（空 = 下不到，安装结束会显式告警）
+  # ⚠ 源 URL 不进公开产物：所以发布包里没有 .model-cdn，第三方安装要么自带源，
+  #   要么靠「沿用已有资产」这条路（见 install_site）——两者都没有才告警。
+  if [ -n "${MODEL_SRC:-}" ]; then printf '%s' "$MODEL_SRC"; return; fi
   if [ -n "${MODEL_CDN:-}" ]; then printf '%s' "$MODEL_CDN"; return; fi
   if [ -f "$WORK/tools/.model-cdn" ]; then head -1 "$WORK/tools/.model-cdn" | tr -d '\r\n '; return; fi
   # 上次安装落盘的模型源：config 模式下 $WORK 里没有开发机设置，也要能沿用（否则会被抹成空）
-  if [ -f "$APPDIR/model-cdn" ]; then head -1 "$APPDIR/model-cdn" | tr -d '\r\n '; fi
+  if [ -f "$APPDIR/model-cdn" ]; then head -1 "$APPDIR/model-cdn" | tr -d '\r\n '; return; fi
+  printf ''
 }
 
 flag_src() {
+  if [ -n "${FLAG_SRC:-}" ]; then printf '%s' "$FLAG_SRC"; return; fi
   if [ -n "${FLAG_CDN:-}" ]; then printf '%s' "$FLAG_CDN"; return; fi
   if [ -f "$WORK/tools/.flag-cdn" ]; then head -1 "$WORK/tools/.flag-cdn" | tr -d '\r\n '; return; fi
-  if [ -f "$APPDIR/flag-cdn" ]; then head -1 "$APPDIR/flag-cdn" | tr -d '\r\n '; fi
+  if [ -f "$APPDIR/flag-cdn" ]; then head -1 "$APPDIR/flag-cdn" | tr -d '\r\n '; return; fi
+  printf ''
 }
 
 install_site() {
@@ -1254,16 +1285,47 @@ install_site() {
   # 国旗缓存键是目标 IP（不是域名）：只给 root 读，别让同机其他用户看到。
   [ -f "$APPDIR/flag_cache.json" ] && chmod 600 "$APPDIR/flag_cache.json" 2>/dev/null || true
   # 模型/国旗本体：许可不允许随包分发，所以在这里现下（失败只告警，站点会退回自建道具）。
-  # ⚠ install 会整体替换 webroot：上次配置过的源必须沿用，否则重装一次模型/国旗就全丢了
-  #   （以前只有当前环境变量里带着 MODEL_CDN/FLAG_CDN 才会补回来）。
+  # ⚠⚠ 这是**升级最容易丢东西的地方**：install 会整体替换 webroot，而发布包里没有模型/国旗。
+  #   旧逻辑只有「现下」这一条路，源为空/网络不通时用户升级完就只剩自建方块道具，
+  #   而且外面套着 `| sed | || true`，连告警都不会出现。现在三道保险：
+  #     ① 先把已装的 vendor/models、vendor/flags 搬进暂存目录（本地文件最可靠，也不耗外网）
+  #     ② 再按源补缺（fetch_*.sh 自己会跳过已存在的文件）
+  #     ③ 结果用变量接住退出码，真的没到位就在安装结束时显式告警
   local msrc fsrc
   msrc="$(model_src)"
   fsrc="$(flag_src)"
+  if [ "${KEEP_ASSETS:-1}" = 1 ]; then
+    local k
+    for k in models flags; do
+      if [ -d "$WEBROOT/vendor/$k" ] && [ -n "$(ls -A "$WEBROOT/vendor/$k" 2>/dev/null)" ]; then
+        mkdir -p "$stage/vendor/$k"
+        cp -a "$WEBROOT/vendor/$k/." "$stage/vendor/$k/" 2>/dev/null \
+          && say "  沿用它已有的 vendor/$k（$(ls -1 "$stage/vendor/$k" | wc -l | tr -d ' ') 个文件）" \
+          || say "  ⚠ 没能沿用 $WEBROOT/vendor/$k（权限？），改为重新下载"
+      fi
+    done
+  fi
   if [ -f "$WORK/tools/fetch_flags.sh" ]; then
-    FLAG_CDN="$fsrc" bash "$WORK/tools/fetch_flags.sh" "$stage/vendor/flags" 2>&1 | sed 's/^/    /' || true
+    local fout
+    # ⚠ 必须写成 `x="$(...)"; rc=$?` 之外的形式：set -e 下「赋值 + 失败的命令替换」
+    #   直接终止整个 install（脚本还没到告警那行就死了）。用 `|| rc=$?` 接住。
+    local frc=0
+    fout="$(FLAG_CDN="$fsrc" bash "$WORK/tools/fetch_flags.sh" "$stage/vendor/flags" 2>&1)" || frc=$?
+    printf '%s\n' "$fout" | sed 's/^/    /'
+    # 只看退出码会误判：资产已经沿用过来时 fetch 仍会因「没有源」返回 3（它看的是包内默认目录）。
+    # 真正的判据是「搬完之后目标目录里到底有没有东西」。
+    if [ "$frc" != 0 ] && [ "$(ls -A "$stage/vendor/flags" 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; then
+      ASSETS_OK=0
+    fi
   fi
   if [ -f "$WORK/tools/fetch_models.sh" ]; then
-    MODEL_CDN="$msrc" bash "$WORK/tools/fetch_models.sh" "$stage/vendor/models" 2>&1 | sed 's/^/    /' ||       say "  ⚠ 模型没下全（不影响可玩：这些道具会用自建版；联网后重跑 install 即可补上）"
+    local mout
+    local mrc=0
+    mout="$(MODEL_CDN="$msrc" bash "$WORK/tools/fetch_models.sh" "$stage/vendor/models" 2>&1)" || mrc=$?
+    printf '%s\n' "$mout" | sed 's/^/    /'
+    if [ "$mrc" != 0 ] && [ "$(ls -A "$stage/vendor/models" 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; then
+      ASSETS_OK=0
+    fi
   fi
   find "$stage" -type d -exec chmod 755 {} +
   find "$stage" -type f -exec chmod 644 {} +
@@ -1485,6 +1547,9 @@ ast.parse(open(sys.argv[1], encoding='utf-8').read())
 PYCHECK
   say "  已安装 $APPDIR/farm_server.py（$(stat -c %s "$APPDIR/farm_server.py") 字节）"
   MODEL_SRC="$(model_src)"
+  # 国旗源同理：解析后的值（CLI / 环境 / 包内 .flag-cdn / $APPDIR/flag-cdn）写回 FLAG_SRC，
+  # 再让 write_options 落盘，下次 update 才不需要重新指定
+  FLAG_SRC="$(flag_src)"
   write_options          # geese / dogs 文本 + js/site-options.js
 
   say "-- 3/6 systemd 单元 --"
@@ -1641,6 +1706,16 @@ PYCHECK
       say "  本机 ${PROXY} 在 $SITE_PORT 端口；公网经 Cloudflare/其他反代时用 https://$DOMAIN$FARM_PATH"
     fi
   fi
+  # ⚠ 模型/国旗没到位时必须在结尾喊出来：这些文件不进发布包，升级时最容易静默丢，
+  #   用户只会觉得「新版本怎么变丑了 / 鸡怎么变成方块了」，完全不知道能补救。
+  if [ "${ASSETS_OK:-1}" != 1 ]; then
+    say ""
+    say "⚠ 模型/国旗没有全部到位（上面有 fetch_models.sh / fetch_flags.sh 的明细）"
+    say "  站点照常能玩，但缺的那部分会用自建方块道具顶替。补法任选其一："
+    say "    sudo bash $SELF install --model-source https://<你的模型源>/ --flag-source https://<你的国旗源>/"
+    say "    （也可以把源写进 $APPDIR/model-cdn 与 $APPDIR/flag-cdn，再重跑 install --yes）"
+  fi
+  say ""
   say "改玩法参数：sudo bash $SELF config      升级：sudo bash $SELF update"
   if [ "$HUB_KIND" = komari ]; then
     say "在 Komari 后台增删 ping 任务后重跑 install 即可刷新名单（会重新读 Komari 公开 API）"
@@ -1688,6 +1763,7 @@ do_config() {
   # ⚠ 必须沿用上次的模型源：do_config 里 MODEL_SRC 默认是空的，直接 write_options 会把
   #   安装时写进 site-options.js 的 modelFallback 抹成空串（缺失模型就不再从该源补）
   MODEL_SRC="$(model_src)"
+  FLAG_SRC="$(flag_src)"
   write_options
   save_settings
   # 改了 site-options.js 也要换缓存戳：CF 橙云的浏览器缓存默认 4 小时，
@@ -1989,6 +2065,45 @@ do_selftest() {
   fi
 
   if command -v "$PY3" >/dev/null; then
+    # (3c2) 升级不许丢模型/国旗：install_site 换站点目录前必须把已有的
+    #        vendor/models、vendor/flags 搬进暂存目录（包里按许可不含它们，
+    #        2026-12-02 实测：源为空 + 不沿用 → 升级完 29 个模型 + 250 面国旗全丢）。
+    local keep_web="$tmp/keep-web"
+    rm -rf "$keep_web"; mkdir -p "$keep_web/vendor/models" "$keep_web/vendor/flags"
+    printf 'MODEL\n' > "$keep_web/vendor/models/farm-dog-723730.js"
+    printf 'FLAG\n'  > "$keep_web/vendor/flags/cn.png"
+    if WEBROOT="$keep_web"; KEEP_ASSETS=1; model_src() { printf ''; }; flag_src() { printf ''; }; \
+       install_site >/dev/null 2>&1 \
+       && [ -s "$keep_web/vendor/models/farm-dog-723730.js" ] \
+       && [ -s "$keep_web/vendor/flags/cn.png" ]; then
+      chk 1 "升级沿用旧站点的 vendor/models 与 vendor/flags（源为空也不丢）"
+    else
+      chk 0 "升级把旧模型/国旗弄丢了" \
+        "models=$(ls -1 "$keep_web/vendor/models" 2>/dev/null | wc -l | tr -d ' ') flags=$(ls -1 "$keep_web/vendor/flags" 2>/dev/null | wc -l | tr -d ' ')"
+    fi
+    # (3c2b) 设置文件里的旧值不许盖过本次命令行：
+    #   farm.conf 里存着 KEEP_ASSETS=1 时，本次给 --no-keep-assets 必须仍是 0
+    #   （2026-12-03 真机实测：漏了 CLI_KEEP_ASSETS 标记，--no-keep-assets 完全失效）
+    printf 'KEEP_ASSETS=1\n' > "$tmp/ka.conf"
+    ( SETTINGS="$tmp/ka.conf"; load_settings; printf '%s' "$KEEP_ASSETS" ) > "$tmp/ka.out" 2>/dev/null
+    ( SETTINGS="$tmp/ka.conf"; KEEP_ASSETS=0; CLI_KEEP_ASSETS=1; load_settings; printf '%s' "$KEEP_ASSETS" ) > "$tmp/ka2.out" 2>/dev/null
+    if [ "$(cat "$tmp/ka.out")" = 1 ] && [ "$(cat "$tmp/ka2.out")" = 0 ]; then
+      chk 1 "命令行 --no-keep-assets 能盖过设置文件里的 KEEP_ASSETS=1"
+    else
+      chk 0 "--no-keep-assets 被设置文件的旧值盖掉了" \
+        "默认取值=$(cat "$tmp/ka.out") 命令行后=$(cat "$tmp/ka2.out")"
+    fi
+
+    # (3c3) 反向：--no-keep-assets 时不该沿用（用户明确要求换一批资产）
+    rm -rf "$keep_web"; mkdir -p "$keep_web/vendor/models"
+    printf 'MODEL\n' > "$keep_web/vendor/models/farm-dog-723730.js"
+    if WEBROOT="$keep_web"; KEEP_ASSETS=0; model_src() { printf ''; }; flag_src() { printf ''; }; \
+       install_site >/dev/null 2>&1 && [ ! -e "$keep_web/vendor/models/farm-dog-723730.js" ]; then
+      chk 1 "--no-keep-assets 会真的不沿用旧资产"
+    else
+      chk 0 "--no-keep-assets 没生效（旧资产还在）"
+    fi
+
     # (3d) Komari 空占位：API 不可达时安装器退到 --stub，数据源标记必须仍是 komari
     if "$PY3" "$WORK/tools/gen_config.py" --stub --source komari --out "$tmp/config-komari.js" >/dev/null 2>&1 \
        && grep -q 'export const SOURCE = "komari"' "$tmp/config-komari.js"; then

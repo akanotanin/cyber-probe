@@ -115,7 +115,12 @@ def read_node_ids_local(db):
 
 
 def read_rows_ssh(host):
-    """远端自己找库（hub 的默认位置），把行 JSON 打回来 —— 我们只读，不写。"""
+    """远端自己找库（hub 的默认位置），把行 JSON 打回来 —— 我们只读，不写。
+
+    返回 (ping_task 行, node.id 列表)。**node 列表不能省**：联机服的白名单只认
+    `n<id>`/`t<id>`，少了 n 段就等于把所有探针鸡过滤掉（网站鸡在、探针鸡一只没有）。
+    2026-12-02 实测踩到：`--ssh` 分支只回 ping_task，白名单只写出 t1..t9。
+    """
     # ⚠ 远端那段脚本自己拼字符串（不 import 本文件的函数），所以 _db_uri / _is_missing_interval
     #   的判定要在里面重写一份；两边的行为必须一致（复审 #2/#12 在本机与 ssh 两条路上是同一个坑）。
     script = (
@@ -132,7 +137,13 @@ def read_rows_ssh(host):
         '    if "no such column" not in m and "no column named" not in m:\n'
         '        raise          # 表不存在/库被锁：别拿「缺列」兜底把真实原因盖掉\n'
         '    rows = [(r[0], r[1], r[2], 60) for r in c.execute(SQL2)]\n'
-        'print(json.dumps(rows))\n'
+        # node 表单独取：白名单要 n<id>，缺了它联机服会把所有探针鸡过滤掉。
+        # 取不到不算致命（老库/权限问题），但要让调用方看到这里是空列表。
+        'try:\n'
+        '    ids = [str(r[0]) for r in c.execute("select id from node")]\n'
+        'except Exception:\n'
+        '    ids = []\n'
+        'print(json.dumps({"rows": rows, "ids": ids}))\n'
     )
     # ⚠ host 以 '-' 开头会被 ssh 当成选项解析（`-oProxyCommand=…` 能本地执行命令）→ 直接拒绝
     if str(host).startswith('-'):
@@ -148,7 +159,11 @@ def read_rows_ssh(host):
     if out.returncode != 0:
         print((out.stderr or '').strip(), file=sys.stderr)
         sys.exit(1)
-    return json.loads(out.stdout.strip().splitlines()[-1])
+    payload = json.loads(out.stdout.strip().splitlines()[-1])
+    # 兼容旧格式（直接是 rows 列表）：那种情况下拿不到 node id，白名单只能有 t 段
+    if isinstance(payload, dict):
+        return payload.get('rows') or [], [str(i) for i in (payload.get('ids') or [])]
+    return payload, []
 
 
 def resolve_host(target):
@@ -785,7 +800,8 @@ def main():
         node_ids = read_node_ids_local(a.db)
     elif a.ssh_host:
         # ⚠ 注释里不能写 ssh 别名：config.js 是公开文件（谁都能下载），别名往往就是主机名
-        rows, origin = read_rows_ssh(a.ssh_host), '从 hub 所在机器读到的库'
+        rows, node_ids = read_rows_ssh(a.ssh_host)
+        origin = '从 hub 所在机器读到的库'
     else:
         print('✗ 要给出 --db <路径>、--ssh <别名>、--komari <地址> 或 --nezha <地址>（或 --stub 生成空占位）',
               file=sys.stderr)
