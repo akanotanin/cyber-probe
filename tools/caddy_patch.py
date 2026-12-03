@@ -22,6 +22,7 @@
 """
 import base64
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -94,6 +95,21 @@ if PREFIX == '//':
     print('✗ --path / 表示「独立域名挂在根」，请用 installer 的 domain 模式', file=sys.stderr)
     sys.exit(2)
 PREFIX_NS = PREFIX.rstrip('/')
+
+# 这些值会原样进 Caddyfile；直接调用本工具（root）时也必须挡住指令注入。
+for _label, _v in (('--ws-port', WS_PORT), ('--hub-port', HUB_PORT)):
+    if not re.fullmatch(r'\d{1,5}', str(_v)) or not (1 <= int(_v) <= 65535):
+        print(f'✗ {_label} 只接受 1-65535 的整数（现在：{_v!r}）', file=sys.stderr)
+        sys.exit(2)
+if not re.fullmatch(r'/[A-Za-z0-9._~/-]*', PREFIX) or '..' in PREFIX:
+    print(f'✗ --path 不合法（现在：{PREFIX!r}）', file=sys.stderr)
+    sys.exit(2)
+if not re.fullmatch(r'(?:[A-Za-z]:)?[\\/][^\s;{}#"\']*', str(WEBROOT)) or '..' in str(WEBROOT):
+    print(f'✗ --webroot 不合法（现在：{WEBROOT!r}）', file=sys.stderr)
+    sys.exit(2)
+if DOMAIN and (not re.fullmatch(r'[A-Za-z0-9.-]+', DOMAIN) or '..' in DOMAIN):
+    print(f'✗ --domain 不合法（现在：{DOMAIN!r}）', file=sys.stderr)
+    sys.exit(2)
 
 def have_local(cmd):
     return bool(shutil.which(cmd))
@@ -449,6 +465,14 @@ if snippet_missing and not notes:
 stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
 bak_conf = conf.with_name(conf.name + ".bak-" + stamp + "-rm")
 shutil.copy2(conf, bak_conf)
+# 备份只留最近 8 份（Caddyfile 与片段各算各的）：卸载路径以前没轮换，会无限增长
+try:
+    for base in (conf, snippet_path):
+        olds = sorted(base.parent.glob(base.name + ".bak-*"))
+        for f in olds[:-8]:
+            f.unlink()
+except Exception:
+    pass
 # 片段**只删自己那一个文件**：以前用 glob(snippet + "*")，把 .bak-<stamp>-add 一起删了；
 # 而且删除发生在 validate 之前 —— 卸载把配置改坏时，现场连备份都不剩（2026-11-03 修）。
 # 做法：先挪到 .rm-<stamp>，validate 过了才真删，没过就挪回来。

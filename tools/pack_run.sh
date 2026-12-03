@@ -48,8 +48,11 @@ cp -r js vendor build/pack/site/
 rm -rf build/pack/site/vendor/models build/pack/site/vendor/flags
 cp server/farm_server.py server/test_server.py build/pack/server/
 cp tools/nginx_patch.py tools/caddy_patch.py tools/vhost.py tools/cachebust.py tools/gen_config.py tools/fetch_models.sh tools/fetch_flags.sh build/pack/tools/
-# 模型哈希清单（若维护者已生成）：安装时 fetch_models.sh 会按它校验 CDN 文件。
-[ -f tools/models.sha256 ] && cp tools/models.sha256 build/pack/tools/models.sha256 || true
+# 模型哈希清单必须随包发布：安装时 fetch_models.sh 按它校验 CDN 下载的文件；
+# 缺清单时安装器会拒绝下载未校验的第三方 JS。清单由维护者确认模型来源后用
+# `bash tools/gen_model_hashes.sh` 生成并提交。
+[ -f tools/models.sha256 ] || die "缺 tools/models.sha256：先运行 bash tools/gen_model_hashes.sh 并确认清单与模型源一致"
+cp tools/models.sha256 build/pack/tools/models.sha256
 # 模型/国旗的默认下载源：以 `-` 开头的隐藏文件，仓库里 .gitignore 掉，只打进发布包载荷。
 # 这样第三方装完就有默认源可用，而仓库正文/README/Release 说明里不出现源站名。
 # 载荷是 gzip 压缩的 tar，明文 URL 不在包的可见部分（比直接写进脚本头更克制）。

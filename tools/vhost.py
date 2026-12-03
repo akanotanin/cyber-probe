@@ -290,8 +290,16 @@ def main():
     ap.add_argument('--dry-run', action='store_true')
     a = ap.parse_args()
 
-    if not re.match(r'^[A-Za-z0-9.-]+$', a.domain):
+    if not re.fullmatch(r'[A-Za-z0-9.-]+', a.domain) or '..' in a.domain:
         print(f'✗ 域名不合法：{a.domain!r}', file=sys.stderr)
+        return 2
+    # 端口/目录会原样进 vhost 模板：直接调用本工具（root）时也挡住指令注入。
+    for _label, _v in (('--ws-port', a.ws_port), ('--hub-port', a.hub_port)):
+        if not re.fullmatch(r'\d{1,5}', str(_v)) or not (1 <= int(_v) <= 65535):
+            print(f'✗ {_label} 只接受 1-65535 的整数（现在：{_v!r}）', file=sys.stderr)
+            return 2
+    if not re.fullmatch(r'(?:[A-Za-z]:)?[\\/][^\s;{}#"\']*', str(a.webroot)) or '..' in str(a.webroot):
+        print(f'✗ --webroot 不合法（现在：{a.webroot!r}）', file=sys.stderr)
         return 2
     tag = f'cyber-probe-{slug(a.domain)}'
 

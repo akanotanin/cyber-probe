@@ -17,12 +17,23 @@ const CHROME = [
 if (!CHROME) { console.error('no chrome found'); process.exit(1); }
 mkdirSync('shots', { recursive: true });
 const profile = `${process.env.LOCALAPPDATA || process.env.TMPDIR || '/tmp'}/cdp-smoke-${Date.now()}`;
+// root 跑（容器/CI/验证机）时 Chromium 拒绝启动沙箱：CHROME_EXTRA='["--no-sandbox"]' 传进来即可，
+// 与 cdp_test.mjs 同一套约定。
+const EXTRA = (() => {
+  const raw = process.env.CHROME_EXTRA || '';
+  if (!raw.trim()) return [];
+  if (raw.trim().startsWith('[')) {
+    try { return JSON.parse(raw); } catch { console.error('CHROME_EXTRA 不是合法 JSON，按空格切'); }
+  }
+  return raw.split(/\s+/).filter(Boolean);
+})();
 const proc = spawn(CHROME, [
   '--headless=new', '--remote-debugging-port=' + PORT, '--remote-allow-origins=*',
   `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
   '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--hide-scrollbars',
   '--window-size=1280,800', '--disable-background-timer-throttling',
   '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+  ...EXTRA,
 ], { stdio: 'ignore' });
 
 let wsUrl = null;

@@ -280,6 +280,10 @@ CPU_SCALE_MAX = 1.35         # 体型随负载缩放上限（原站：1.0 + cpu/
 # ---- 输入净化与滥用防护（2026-09-24 加固，对齐原站游戏服的安全基线）----
 MAX_CLIENTS = 60            # 同时在场的并发连接硬顶（原站是 200 sockets / 60 players；60 是压测前的保守值）
 MAX_PER_IP = 12             # 同一个访客 IP 的并发连接上限（一家人/NAT 共用出口、多开标签页都会叠在同一 IP 上，别误伤）
+# 握手阶段单独限流：不能把“还没完成握手的连接”和“已连接的玩家”混在一个 60 的名额里，
+# 否则一个 IP 开 60 条空闲 TCP 就能让所有正常握手收到 503。
+PRE_HANDSHAKE_MAX = 32       # 握手阶段最多同时占用多少条（独立于 MAX_CLIENTS）
+PRE_HANDSHAKE_PER_PEER = 8   # 非环回 peer 的握手中连接上限（环回 = 本机反代，不按 peer 限）
 MAX_NEW_PER_IP_PER_MIN = 30  # 每 IP 每分钟新建连接上限（只对非环回；防连断刷日志/占名额）
 CONN_RATE_TABLE_MAX = 4096   # 连接速率表的硬上限（换 IP 的连接不能把 dict 撑大）
 MAX_NPCS = 64               # 全服探针鸡/网站鸡总数上限（名单由客户端上报，必须设顶）
@@ -1446,7 +1450,8 @@ class Game:
         # 看门狗：固定 DOG_COUNT 只，守在鸡舍门口（2026-11-01 加）
         self.dogs = {}
         self.spawn_dogs(DOG_COUNT if dogs is None else int(dogs))
-        self.conns = 0                # 当前连接数（含握手中/已连接），并发上限用
+        self.conns = 0                # 当前 TCP 连接数（含握手中/已连接，供日志/统计）
+        self.pre_slots = {}           # 握手中的 writer -> peer ip（插入顺序 = 最老优先淘汰）
         self.refused = 0              # 累计被拒连接数（日志用）
         self.conn_win = {}            # IP -> [窗口起点, 本分钟新建连接数]（只对非环回）
         self.left_board = []          # 离场玩家的啄倒记录（啄倒榜上灰显，只留分数 > 0 的）
@@ -1617,27 +1622,70 @@ class Game:
         return True
 
     async def handle(self, reader, writer):
-        """连接入口：先判并发上限，再交给 _serve()。
+        """连接入口：握手阶段单独限流，完成后再进入玩家名额。
 
-        conns 同时覆盖「握手中 + 已连接 + 正在服务」三种状态 —— 半开连接也占名额，
-        否则洪水连接能在握手阶段就吃光内存与文件描述符（2026-09-24 加固）。
+        以前 conns 把「握手中」和「已连接」混在一起：一个 IP 开 60 条空闲 TCP
+        就能让所有正常握手收到 503。现在 pre_slots 只统计还没完成握手的连接：
+          · 最多 PRE_HANDSHAKE_MAX 条，满了淘汰最老的一条（正常握手毫秒级完成）；
+          · 非环回 peer 另有 PRE_HANDSHAKE_PER_PEER 上限；
+          · 已连接玩家仍按 MAX_CLIENTS 限制（见 _serve）。
         """
+        peer = writer.get_extra_info('peername') or ('', 0)
+        ip = peer[0] if isinstance(peer, (tuple, list)) and peer else ''
+        if not self._admit_pre(writer, ip):
+            self.refused += 1
+            writer.write(b'HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n'
+                         b'retry-after: 5\r\n\r\n')
+            await _drain(writer)
+            writer.close()
+            return
         self.conns += 1
         try:
             await self._serve(reader, writer)
         finally:
+            self._release_pre(writer)
             self.conns = max(0, self.conns - 1)
 
+    def _admit_pre(self, writer, ip):
+        """给握手连接占一个 pre 槽；满了淘汰最老的 pre 连接。
+
+        环回（本机 nginx）不按 peer 限：所有访客在服务端看都是 127.0.0.1。
+        真正的每 IP 并发限制在握手完成后由 _serve 的 X-Real-IP 判定。
+        """
+        loopback = False
+        try:
+            loopback = ipaddress.ip_address(ip).is_loopback
+        except ValueError:
+            pass
+        if ip and not loopback:
+            same = sum(1 for v in self.pre_slots.values() if v == ip)
+            if same >= PRE_HANDSHAKE_PER_PEER:
+                return False
+        while len(self.pre_slots) >= PRE_HANDSHAKE_MAX:
+            old, _ = next(iter(self.pre_slots.items()))
+            self.pre_slots.pop(old, None)
+            try:
+                old.close()
+            except Exception:
+                pass
+        self.pre_slots[writer] = ip
+        return True
+
+    def _release_pre(self, writer):
+        self.pre_slots.pop(writer, None)
+
     async def _serve(self, reader, writer):
-        if self.conns > MAX_CLIENTS:
+        if len(self.clients) >= MAX_CLIENTS:
             self.refused += 1
-            log(f'拒绝连接：并发已达上限 {MAX_CLIENTS}（累计拒绝 {self.refused}）')
+            log(f'拒绝连接：玩家并发已达上限 {MAX_CLIENTS}（累计拒绝 {self.refused}）')
             writer.write(b'HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n'
                          b'retry-after: 15\r\n\r\n')
             await _drain(writer)
             writer.close()
             return
         headers = await read_handshake(reader, writer)
+        # 握手结束（成功或失败）立刻释放 pre 槽：玩家名额与握手名额分开统计。
+        self._release_pre(writer)
         if headers is None:
             writer.close()
             return

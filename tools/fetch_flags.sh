@@ -67,5 +67,9 @@ if [ "$CHECK_ONLY" = "1" ]; then
   echo "✗ 缺 $fail/$total 面：$(echo "$failed" | cut -c1-120)…" >&2; exit 1
 fi
 echo "国旗：$ok/$total 面就位（失败 $fail）→ $DEST"
-[ "$fail" -gt 0 ] && echo "  缺的会在下次安装/部署时再补；缺图的名字牌会显示两字母代码" >&2
+if [ "$fail" -gt 0 ]; then
+  echo "  缺的会在下次安装/部署时再补；缺图的名字牌会显示两字母代码" >&2
+  # 有任何一面没到位就返回非 0：安装器据此在结尾明确告警，不再把“缺资产”当成功。
+  exit 1
+fi
 exit 0

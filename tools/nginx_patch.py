@@ -18,6 +18,7 @@
 """
 import base64
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -140,6 +141,18 @@ if PREFIX == '//':
     sys.exit(2)
 PREFIX_NS = PREFIX.rstrip('/')          # '/chicken'
 NGINX_ROOT = WEBROOT.rsplit('/', 1)[0] or '/'
+
+# 这些值会原样进 nginx 配置；安装器已校验，直接调用本工具（root）时也必须挡住指令注入。
+for _label, _v in (('--ws-port', WS_PORT), ('--hub-port', HUB_PORT)):
+    if not re.fullmatch(r'\d{1,5}', str(_v)) or not (1 <= int(_v) <= 65535):
+        print(f'✗ {_label} 只接受 1-65535 的整数（现在：{_v!r}）', file=sys.stderr)
+        sys.exit(2)
+if not re.fullmatch(r'/[A-Za-z0-9._~/-]*', PREFIX) or '..' in PREFIX:
+    print(f'✗ --path 不合法（现在：{PREFIX!r}）', file=sys.stderr)
+    sys.exit(2)
+if not re.fullmatch(r'(?:[A-Za-z]:)?[\\/][^\s;{}#"\']*', str(WEBROOT)) or '..' in str(WEBROOT):
+    print(f'✗ --webroot 不合法（现在：{WEBROOT!r}）', file=sys.stderr)
+    sys.exit(2)
 
 if not CONF:
     print('✗ 请用 --conf 指定 nginx 站点配置文件（例如 /etc/nginx/conf.d/your-site.conf）', file=sys.stderr)
@@ -871,6 +884,13 @@ if not notes:
     sys.exit(0)
 bak = backup_conf('-rm')
 write_text_atomic(conf, src)   # 原子写；newline="" → 不翻译换行
+# 备份只留最近 8 份：卸载路径以前没做轮换，反复 install/uninstall 会让备份目录无限增长
+try:
+    olds = sorted(bak.parent.glob(conf.name + ".bak-*"))
+    for f in olds[:-8]:
+        f.unlink()
+except Exception:
+    pass
 print("REMOVED " + "; ".join(notes) + "  备份 -> " + str(bak))
 
 # 卸载同样「自检不过就回滚」：以前只校验不回滚，改坏了别人的 nginx，现场连原件都没了

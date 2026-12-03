@@ -29,6 +29,7 @@ PREV_KOMARI_URL=""
 PREV_NEZHA_URL=""
 PREV_CADDYFILE=""
 PREV_NGINX_CONF=""
+PROXY_CONF_AMBIGUOUS=0   # 1 = 实时探测到多个反代到 hub 的站点（install 时要求 --nginx-conf）
 PREV_SERVICE=""
 PREV_WEBROOT=""
 PREV_APPDIR=""
@@ -98,7 +99,7 @@ cyber-probe 一键部署包 —— 把 monitor hub / Komari / 哪吒监控的探
   --nezha-url <地址>      哪吒监控公开 API 根地址（默认 http://127.0.0.1:<hub-port>）
   --monitor-db <路径>     monitor hub 的 SQLite（默认取 hub 单元的 --db；Komari/哪吒不需要）
   --proxy   nginx|caddy   用哪个反代（默认自动认：谁在跑用谁）
-  --nginx-conf <路径>     nginx 站点配置文件
+  --nginx-conf <路径>     nginx 站点配置文件（同机多个站点反代同一 hub 时首次必须指定）
   --caddyfile <路径>      Caddyfile
   --webroot <路径>        静态站目录（默认 /var/www/cyber-probe）
   --appdir  <路径>        联机服目录（默认 /opt/cyber-probe）
@@ -115,9 +116,9 @@ cyber-probe 一键部署包 —— 把 monitor hub / Komari / 哪吒监控的探
   --mount   path|domain   挂载方式：path=挂在已有站点子路径（默认），domain=独立域名站点
   --settings <路径>       设置文件（默认 /etc/cyber-probe/farm.conf；同机多实例必用）
   --no-geo                生成 config.js 时不查国旗接口（离线/隐私环境）
-  --model-source <URL>    模型下载源（自建镜像或离线环境时指定）
-  --flag-source <URL>     国旗下载源（自建镜像时指定）
-  --no-keep-assets        升级时不沿用旧站点的 vendor/models、vendor/flags（默认沿用）
+  --model-source <URL>    模型下载源（自建镜像或离线环境时指定；只接受 http(s)://）
+  --flag-source <URL>     国旗下载源（自建镜像时指定；只接受 http(s)://）
+  --no-keep-assets        本次不沿用旧站点的 vendor/models、vendor/flags（只对本次生效；默认沿用）
   --allow-remote-models   允许浏览器在本地模型缺失时从模型源加载（默认关闭：第三方 JS 会进入同源页面）
   --yes, -y               不问任何问题，全用默认值/上次设置
   --dry-run               只打印将要写入的设置，不改系统
@@ -131,7 +132,7 @@ EOF
 }
 
 # CLI 显式给过的项，配置文件不许覆盖它
-CLI_MODEL_SRC=0; CLI_FLAG_SRC=0; CLI_KEEP_ASSETS=0
+CLI_MODEL_SRC=0; CLI_FLAG_SRC=0
 CLI_GEESE=0; CLI_DOGS=0; CLI_WEB=0; CLI_HC=0; CLI_HM=0; CLI_HX=0; CLI_PATH=0; CLI_MOUNT=0
 # 自定义安装位置也必须记进设置文件：重装/卸载靠它找回自己那一份，
 # 否则会退回默认名去停服/删目录 —— 同机若还装着默认命名的那份，就会被误删。
@@ -175,7 +176,7 @@ while [ $# -gt 0 ]; do
     --no-geo) NO_GEO=1; CLI_NO_GEO=1; shift ;;
     --model-source) MODEL_SRC="$2"; CLI_MODEL_SRC=1; shift 2 ;;
     --flag-source) FLAG_SRC="$2"; CLI_FLAG_SRC=1; shift 2 ;;
-    --no-keep-assets) KEEP_ASSETS=0; CLI_KEEP_ASSETS=1; shift ;;
+    --no-keep-assets) KEEP_ASSETS=0; shift ;;
     --allow-remote-models) ALLOW_REMOTE_MODELS=1; CLI_ALLOW_REMOTE=1; shift ;;
     --yes|-y) YES=1; INTERACTIVE=0; shift ;;
     --interactive|-i) INTERACTIVE=1; shift ;;
@@ -270,8 +271,12 @@ load_settings() {
       NEZHA_URL) f_nezha_url="$v" ;;
       # 自定义反代路径：caddy 用自定义 --config、nginx 用 /etc/nginx 之外的站点文件时，
       # 卸载/update 的自动探测可能找不到。记下来，探测不到时按它兜底（文件不存在则忽略）。
-      CADDYFILE) f_caddyfile="$v" ;;
-      NGINX_CONF) f_nginx_conf="$v" ;;
+      # ⚠ 必须**优先**用它：同机多个站点都反代到同一个 hub 端口时，实时 grep 会按目录顺序
+      #   选中别人的 vhost（2026-12-03 真机实测：cp2 的 update 写进了 main 的 testsite.conf）。
+      CADDYFILE) f_caddyfile="$v"
+                 if [ "${CLI_CADDYFILE:-0}" != 1 ] && [ -f "$v" ]; then CADDYFILE="$v"; fi ;;
+      NGINX_CONF) f_nginx_conf="$v"
+                  if [ "${CLI_NGINX_CONF:-0}" != 1 ] && [ -f "$v" ]; then NGINX_CONF="$v"; fi ;;
       MONITOR_DB) f_monitor_db="$v"; [ "$CLI_MONITOR_DB" = 1 ] || MONITOR_DB="$v" ;;
       NO_GEO) f_no_geo="$v"; [ "${CLI_NO_GEO:-0}" = 1 ] || NO_GEO="$v" ;;
       # ⚠ MODEL_SRC / FLAG_SRC 不从这里读：它们是**派生值**，唯一权威来源是
@@ -279,7 +284,9 @@ load_settings() {
       #   从 farm.conf 读回来会造成「存储里的旧值盖过用户刚改的镜像地址」
       #   （2026-12-03 真机实测：自建镜像被包内默认值顶掉）。
       #   farm.conf 里仍会写这两行，只是为了人肉可读/排查。
-      KEEP_ASSETS) [ "${CLI_KEEP_ASSETS:-0}" = 1 ] || KEEP_ASSETS="$v" ;;
+      # KEEP_ASSETS 是**一次性**命令行开关（--no-keep-assets），不写回 farm.conf；
+      # 旧版本可能留下 KEEP_ASSETS=0 这一行，这里刻意忽略，避免一次“换一批资产”变成永久设置。
+      KEEP_ASSETS) : ;;
       ALLOW_REMOTE_MODELS) [ "$CLI_ALLOW_REMOTE" = 1 ] || ALLOW_REMOTE_MODELS="$v" ;;
     esac
   done < "$SETTINGS"
@@ -411,7 +418,9 @@ ALLOW_REMOTE_MODELS=$ALLOW_REMOTE_MODELS
 #   否则 farm.conf 里永远是空的，排查时看不出这台机实际在用什么源。
 MODEL_SRC=${RESOLVED_MODEL_SRC:-$MODEL_SRC}
 FLAG_SRC=${RESOLVED_FLAG_SRC:-$FLAG_SRC}
-KEEP_ASSETS=$KEEP_ASSETS
+# --no-keep-assets 只对本次运行生效：这里固定写 1，下次 install/update 仍默认沿用旧资产。
+# 真正的开关在本次执行的 KEEP_ASSETS 变量里（见 install_site）。
+KEEP_ASSETS=1
 EOF
   chmod 644 "$SETTINGS"
 }
@@ -428,6 +437,15 @@ norm_path() {  # 统一成 /xxx/ ；空 = 默认
   [ "$p" = "/" ] && { printf '/'; return; }
   p="/${p#/}"; p="${p%/}/"
   printf '%s' "$p"
+}
+
+# 模型/国旗源只接受 http(s)://：值会进 curl（fetch_*.sh）与浏览器 import 的 fallback。
+# 以前只清洗了写进 JS 的那一份，原始值仍会落盘；javascript:/file:/带换行的值必须在这里挡掉。
+valid_source() {
+  local s="${1:-}"
+  case "$s" in ''|http://*|https://*) : ;; *) return 1 ;; esac
+  case "$s" in *[[:space:]]*|*[[:cntrl:]]*) return 1 ;; esac
+  return 0
 }
 
 SELF="${BASH_SOURCE[0]}"
@@ -494,6 +512,14 @@ write_options() {
   local web=false allow_remote=false
   [ "$SHOW_WEB" = 1 ] && web=true
   [ "${ALLOW_REMOTE_MODELS:-0}" = 1 ] && allow_remote=true
+  # 原始值也要校验：do_config 会从 APPDIR/model-cdn 读回旧值，不能把非法值再写一遍。
+  if [ -n "${MODEL_SRC:-}" ] && ! valid_source "$MODEL_SRC"; then
+    die "模型源不合法：$MODEL_SRC（只接受 http(s)://；改 $APPDIR/model-cdn 后重跑）"
+  fi
+  local flag_src_raw="${FLAG_SRC:-${FLAG_CDN:-}}"
+  if [ -n "$flag_src_raw" ] && ! valid_source "$flag_src_raw"; then
+    die "国旗源不合法：$flag_src_raw（只接受 http(s)://；改 $APPDIR/flag-cdn 后重跑）"
+  fi
   mkdir -p "$APPDIR"
   printf '%s
 ' "$GEESE" > "$APPDIR/geese"
@@ -647,6 +673,13 @@ normalize_settings() {
   case "$SHOW_WEB" in 1|0) ;; *) die "--show-web 只接受 0 或 1" ;; esac
   case "$ALLOW_REMOTE_MODELS" in 1|0) ;; *) die "--allow-remote-models 只接受开关（内部值 0/1）" ;; esac
   case "$MOUNT" in path|domain) ;; *) die "--mount 只接受 path 或 domain" ;; esac
+  # 源地址在动系统之前先校验：非法值不能进 fetch，更不能写进 farm.conf/model-cdn 固化。
+  if [ -n "${MODEL_SRC:-}" ] && ! valid_source "$MODEL_SRC"; then
+    die "--model-source 只接受 http(s)://，且不能含空白/控制字符（现在：$MODEL_SRC）"
+  fi
+  if [ -n "${FLAG_SRC:-}" ] && ! valid_source "$FLAG_SRC"; then
+    die "--flag-source 只接受 http(s)://，且不能含空白/控制字符（现在：$FLAG_SRC）"
+  fi
   # 保留 auto：真正的后端类型要 detect_hub 去认（在 normalize_settings 之后才跑）。
   case "${HUB_KIND:-auto}" in
     auto|monitor|komari|nezha) ;;
@@ -1058,6 +1091,17 @@ detect_proxy_conf() {
   #   装的时候用的是当时的反代，卸的时候反代可能已经换了（比如后来装了 nginx 并启动）——
   #   只摘探测到的那一边，另一边会留下 location 块 / import 行；Caddy 那边更严重：
   #   import 一个已被删掉的片段会让 caddy 直接起不来（验证机上实测到残留）。
+  local up_pat
+  up_pat="proxy_pass[[:space:]]+http://(127\.0\.0\.1|localhost|\[::1\]):${HUB_PORT}"
+  # 设置里记着的站点配置优先（同机多站点都反代到同一个 hub 时，实时 grep 会挑错）。
+  # 但文件可能被改名/换站点：先确认它仍然反代这个 hub 端口，否则重新探测。
+  # ⚠ 只对**设置文件里读来的**值做这个校验：显式 --nginx-conf 是用户的明确指令
+  #   （典型：换数据源后 hub 端口变了，站点上还没写新端口的反代），绝不能悄悄丢掉。
+  if [ "${CLI_NGINX_CONF:-0}" != 1 ] && [ -n "$NGINX_CONF" ] && [ -f "$NGINX_CONF" ] \
+     && ! grep -qE "$up_pat" "$NGINX_CONF" 2>/dev/null; then
+    say "  ⚠ 设置里的 nginx 配置已不再反代 :$HUB_PORT，重新探测：$NGINX_CONF"
+    NGINX_CONF=""
+  fi
   if [ -z "$NGINX_CONF" ]; then
     # ⚠ 必须排除备份/停用文件：补丁器每改一次都会在同目录留 <conf>.bak-<时间>-add/-rm，
     #   而备份里同样有 proxy_pass …:hub_port —— 不排除就会**把备份当成站点配置**，
@@ -1066,12 +1110,20 @@ detect_proxy_conf() {
     #   同样有 proxy_pass …:hub_port。domain→path 切换时若把它当成目标站点，下一步
     #   need_clean 会先把它删掉，反代步骤就找不到文件、静默跳过（2026-11-03 复审修）。
     # 上游写法不止 127.0.0.1：localhost / [::1] 很常见，漏了就会去改一个不相关的站点。
-    local up_pat
-    up_pat="proxy_pass[[:space:]]+http://(127\.0\.0\.1|localhost|\[::1\]):${HUB_PORT}"
-    NGINX_CONF="$(grep -rlE "$up_pat" \
+    local matches count
+    matches="$(grep -rlE "$up_pat" \
       /etc/nginx/conf.d /etc/nginx/sites-enabled /etc/nginx/sites-available 2>/dev/null \
       | grep -vE '\.bak-|\.orig$|\.save$|\.disabled|\.dpkg-|~$' \
-      | grep -vE '/cyber-probe-[^/]*\.conf$' | head -1 || true)"
+      | grep -vE '/cyber-probe-[^/]*\.conf$' || true)"
+    if [ -n "$matches" ]; then
+      count="$(printf '%s\n' "$matches" | sed '/^$/d' | wc -l | tr -d ' ')"
+      NGINX_CONF="$(printf '%s\n' "$matches" | sed '/^$/d' | head -1)"
+      if [ "${count:-0}" -gt 1 ]; then
+        PROXY_CONF_AMBIGUOUS=1
+        say "  ⚠ 有 $count 个 nginx 站点反代到 :$HUB_PORT；本次选 $NGINX_CONF"
+        say "    同机多实例请用 --nginx-conf 明确指定，避免改到别的站点"
+      fi
+    fi
   fi
   # 实时探测不到（nginx 停了 + 站点在自定义路径）→ 用上次落盘的文件兜底；不覆盖实时结果
   if [ -z "$NGINX_CONF" ] && [ -n "${PREV_NGINX_CONF:-}" ] && [ -f "$PREV_NGINX_CONF" ]; then
@@ -1290,6 +1342,20 @@ flag_src() {
 install_site() {
   # 第二道防线：这里会 mv/rm 整个目录，绝不能是根
   case "$WEBROOT" in /|'') die "拒绝把根目录当作静态站目录（WEBROOT='$WEBROOT'）" ;; esac
+  local msrc fsrc
+  msrc="$(model_src)"
+  fsrc="$(flag_src)"
+  # 源在动任何文件/发起下载之前校验：CLI 已挡，但 env / APPDIR/model-cdn / 包内默认值
+  # 也可能被手工编辑成 javascript:/file:/带换行；这些值绝不能进 fetch 或落盘。
+  if [ -n "$msrc" ] && ! valid_source "$msrc"; then
+    die "模型源不合法：$msrc（只接受 http(s)://；改 $APPDIR/model-cdn 后重跑）"
+  fi
+  if [ -n "$fsrc" ] && ! valid_source "$fsrc"; then
+    die "国旗源不合法：$fsrc（只接受 http(s)://；改 $APPDIR/flag-cdn 后重跑）"
+  fi
+  if [ "${SKIP_ASSET_FETCH:-0}" != 1 ] && [ ! -f "$WORK/tools/models.sha256" ]; then
+    die "包内缺 tools/models.sha256：拒绝下载未校验的第三方模型 JS（重新打包或补清单）"
+  fi
   local parent; parent="$(dirname "$WEBROOT")"
   # 暂存目录名带 PID：同一父目录下装两份（不同 --webroot）时，固定名会互相覆盖
   local stage="$parent/.cyber-probe.new.$$" old="$parent/.cyber-probe.old.$$"
@@ -1305,9 +1371,6 @@ install_site() {
   #     ① 先把已装的 vendor/models、vendor/flags 搬进暂存目录（本地文件最可靠，也不耗外网）
   #     ② 再按源补缺（fetch_*.sh 自己会跳过已存在的文件）
   #     ③ 结果用变量接住退出码，真的没到位就在安装结束时显式告警
-  local msrc fsrc
-  msrc="$(model_src)"
-  fsrc="$(flag_src)"
   if [ "${KEEP_ASSETS:-1}" = 1 ]; then
     local k
     for k in models flags; do
@@ -1326,18 +1389,19 @@ install_site() {
     local frc=0
     fout="$(FLAG_CDN="$fsrc" bash "$WORK/tools/fetch_flags.sh" "$stage/vendor/flags" 2>&1)" || frc=$?
     printf '%s\n' "$fout" | sed 's/^/    /'
-    # 只看退出码会误判：资产已经沿用过来时 fetch 仍会因「没有源」返回 3（它看的是包内默认目录）。
-    # 真正的判据是「搬完之后目标目录里到底有没有东西」。
-    if [ "$frc" != 0 ] && [ "$(ls -A "$stage/vendor/flags" 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; then
+    # 任何失败都要在最终告警里出现：不再用「目录是否为空」掩盖部分缺失。
+    # fetch_flags.sh 有缺失时返回 1（无源且空目录返回 3），两类都算没到位。
+    if [ "$frc" != 0 ]; then
       ASSETS_OK=0
     fi
   fi
   if [ -f "$WORK/tools/fetch_models.sh" ] && [ "${SKIP_ASSET_FETCH:-0}" != 1 ]; then
     local mout
     local mrc=0
-    mout="$(MODEL_CDN="$msrc" bash "$WORK/tools/fetch_models.sh" "$stage/vendor/models" 2>&1)" || mrc=$?
+    # 包内清单随包发布；REQUIRE=1 保证「缺清单」不会被静默降级成“只做 createAsset 检查”。
+    mout="$(MODEL_CDN="$msrc" REQUIRE_MODEL_HASHES=1 bash "$WORK/tools/fetch_models.sh" "$stage/vendor/models" 2>&1)" || mrc=$?
     printf '%s\n' "$mout" | sed 's/^/    /'
-    if [ "$mrc" != 0 ] && [ "$(ls -A "$stage/vendor/models" 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; then
+    if [ "$mrc" != 0 ]; then
       ASSETS_OK=0
     fi
   fi
@@ -1525,6 +1589,12 @@ do_install() {
   detect_hub
   detect_proxy
   detect_proxy_conf
+  # 同机多个站点都反代到同一个 hub 时，自动挑第一个可能改错别人的 vhost。
+  # 设置文件里记着本站点配置（NGINX_CONF == PREV_NGINX_CONF）或显式 --nginx-conf 时才放行。
+  if [ "${PROXY_CONF_AMBIGUOUS:-0}" = 1 ] && [ "${CLI_NGINX_CONF:-0}" != 1 ] \
+     && [ "${NGINX_CONF:-}" != "${PREV_NGINX_CONF:-}" ]; then
+    die "找到多个 nginx 站点反代到 :$HUB_PORT，无法确定要改哪一个：请加 --nginx-conf <本站点配置> 后重跑"
+  fi
   say "  后端端口     $HUB_PORT"
   if [ "$HUB_KIND" = komari ]; then
     say "  Komari API   ${KOMARI_URL:-http://127.0.0.1:$HUB_PORT}"
@@ -1644,9 +1714,11 @@ PYCHECK
           --ws-port "$WS_PORT" --hub-port "$HUB_PORT" --webroot "$WEBROOT" --path "${PREV_FARM_PATH:-/chicken/}" --source "${HUB_KIND:-monitor}" >/dev/null 2>&1 \
           || say "  ⚠ 旧的 nginx 块没摘干净，装完请检查 $NGINX_CONF"
       fi
-      python3 "$WORK/tools/caddy_patch.py" --local --no-reload --remove --conf "$CADDYFILE" \
-        --snippet "$(caddy_snippet)" --ws-port "$WS_PORT" --hub-port "$HUB_PORT" --webroot "$WEBROOT" --path "${PREV_FARM_PATH:-/chicken/}" >/dev/null 2>&1 \
-        || say "  ⚠ 旧的 Caddy 片段/import 没摘干净，装完请检查 $CADDYFILE"
+      if [ -f "${CADDYFILE:-}" ]; then
+        python3 "$WORK/tools/caddy_patch.py" --local --no-reload --remove --conf "$CADDYFILE" \
+          --snippet "$(caddy_snippet)" --ws-port "$WS_PORT" --hub-port "$HUB_PORT" --webroot "$WEBROOT" --path "${PREV_FARM_PATH:-/chicken/}" >/dev/null 2>&1 \
+          || say "  ⚠ 旧的 Caddy 片段/import 没摘干净，装完请检查 $CADDYFILE"
+      fi
     fi
   fi
 
@@ -1853,9 +1925,16 @@ do_update() {
   # 自定义设置路径必须传下去：否则升级后的实例会去读默认路径，等于换了一套设置
   local sub=(install --yes)
   [ "$SETTINGS" = /etc/cyber-probe/farm.conf ] || sub+=(--settings "$SETTINGS")
+  # update 的开关必须传给子 install：否则 `update --no-keep-assets` 只改了外层变量，
+  # 子进程按默认 1 又沿用了旧资产；源/离线开关同理。
+  [ "${KEEP_ASSETS:-1}" = 0 ] && sub+=(--no-keep-assets)
+  [ -n "${MODEL_SRC:-}" ] && sub+=(--model-source "$MODEL_SRC")
+  [ -n "${FLAG_SRC:-}" ] && sub+=(--flag-source "$FLAG_SRC")
+  [ "${NO_GEO:-0}" = 1 ] && sub+=(--no-geo)
+  [ "${ALLOW_REMOTE_MODELS:-0}" = 1 ] && sub+=(--allow-remote-models)
   if ! bash "$tmp/cyber-probe.run" "${sub[@]}"; then
     rm -rf "$tmp"
-    die "升级失败（临时目录已清理；旧版本还在跑，可重试或手动下载后 install）"
+    die "升级失败（临时目录已清理；新版本可能已部分落地，请用 sudo bash $SELF status 检查，必要时重跑 install/uninstall）"
   fi
   rm -rf "$tmp"
   return 0
@@ -1888,6 +1967,13 @@ do_uninstall() {
     [ "${answer:-}" = "yes" ] || { say "已取消"; exit 0; }
   fi
   extract
+  # 卸载前先确认要摘哪个 vhost：多站点环境下错摘别人的配置，比拒绝卸载更糟。
+  detect_hub; detect_proxy; detect_proxy_conf
+  if [ "${MOUNT:-path}" = path ] && [ "$PROXY" = nginx ] \
+     && [ "${PROXY_CONF_AMBIGUOUS:-0}" = 1 ] && [ "${CLI_NGINX_CONF:-0}" != 1 ] \
+     && [ "${NGINX_CONF:-}" != "${PREV_NGINX_CONF:-}" ]; then
+    die "找到多个 nginx 站点反代到 :$HUB_PORT，无法确定本站点配置：请加 --nginx-conf <本站点配置> 后重跑"
+  fi
   systemctl stop "$SERVICE" 2>/dev/null || true
   systemctl disable "$SERVICE" 2>/dev/null || true
   rm -f "/etc/systemd/system/$SERVICE.service"
@@ -2096,17 +2182,22 @@ do_selftest() {
       chk 0 "升级把旧模型/国旗弄丢了" \
         "models=$(ls -1 "$keep_web/vendor/models" 2>/dev/null | wc -l | tr -d ' ') flags=$(ls -1 "$keep_web/vendor/flags" 2>/dev/null | wc -l | tr -d ' ')"
     fi
-    # (3c2b) 设置文件里的旧值不许盖过本次命令行：
-    #   farm.conf 里存着 KEEP_ASSETS=1 时，本次给 --no-keep-assets 必须仍是 0
-    #   （2026-12-03 真机实测：漏了 CLI_KEEP_ASSETS 标记，--no-keep-assets 完全失效）
-    printf 'KEEP_ASSETS=1\n' > "$tmp/ka.conf"
+    # (3c2b) KEEP_ASSETS 是一次性开关：旧 farm.conf 里残留的 0 不许把下次 install 永久关掉。
+    #   --no-keep-assets 只改本次运行的 KEEP_ASSETS，不写回设置。
+    printf 'KEEP_ASSETS=0\n' > "$tmp/ka.conf"
     ( SETTINGS="$tmp/ka.conf"; load_settings; printf '%s' "$KEEP_ASSETS" ) > "$tmp/ka.out" 2>/dev/null
-    ( SETTINGS="$tmp/ka.conf"; KEEP_ASSETS=0; CLI_KEEP_ASSETS=1; load_settings; printf '%s' "$KEEP_ASSETS" ) > "$tmp/ka2.out" 2>/dev/null
-    if [ "$(cat "$tmp/ka.out")" = 1 ] && [ "$(cat "$tmp/ka2.out")" = 0 ]; then
-      chk 1 "命令行 --no-keep-assets 能盖过设置文件里的 KEEP_ASSETS=1"
+    if [ "$(cat "$tmp/ka.out")" = 1 ]; then
+      chk 1 "设置文件里的 KEEP_ASSETS=0 被忽略（--no-keep-assets 只对本次生效）"
     else
-      chk 0 "--no-keep-assets 被设置文件的旧值盖掉了" \
-        "默认取值=$(cat "$tmp/ka.out") 命令行后=$(cat "$tmp/ka2.out")"
+      chk 0 "设置文件里的 KEEP_ASSETS 仍会永久关闭资产沿用" \
+        "读回=$(cat "$tmp/ka.out")"
+    fi
+    # (3c2c) 源地址必须是 http(s)://；javascript:/带空格的值在 fetch 前挡掉
+    if valid_source 'https://models.example/' && valid_source '' \
+       && ! valid_source 'javascript:alert(1)' && ! valid_source 'http://x/ y'; then
+      chk 1 "源地址校验（http(s) 通过；javascript:/空白 拒绝）"
+    else
+      chk 0 "源地址校验不对"
     fi
 
     # (3c3) 反向：--no-keep-assets 时不该沿用（用户明确要求换一批资产）

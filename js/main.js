@@ -130,8 +130,31 @@ if (CONF.source === 'nezha') {
     } catch { /* 探测失败就保留：多半是网络问题，不代表没有后台 */ }
   })();
 }
-const net = new Net(new URLSearchParams(location.search).get('ws') || './ws');
+// ?ws= 只允许同源目标（或本机开发时的回环地址），避免一条构造链接把联机服指到任意第三方：
+// 否则攻击者可以伪造 roster/战报，并收到客户端上报的节点名/CPU 等页面数据。
+function wsTarget() {
+  const raw = new URLSearchParams(location.search).get('ws');
+  if (!raw) return './ws';
+  try {
+    const u = new URL(raw, location.href);
+    const scheme = u.protocol === 'http:' ? 'ws:' : u.protocol === 'https:' ? 'wss:' : u.protocol;
+    const want = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const loop = (h) => h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+    const sameHost = u.host === location.host;
+    const localDev = loop(location.hostname) && loop(u.hostname) && (scheme === 'ws:' || scheme === 'wss:');
+    if ((scheme !== want || !sameHost) && !localDev) {
+      console.warn('[farm] 忽略非同源 ws 参数：', raw);
+      return './ws';
+    }
+    return u.href;
+  } catch {
+    return './ws';
+  }
+}
+const net = new Net(wsTarget());
 const remotes = new Map();       // 联机时其他玩家: id -> {chicken, buf, name, hp, score, ko}
+const REMOTE_MAX = 120;          // 恶意/异常 roster 的硬上限：每只都是 DOM + Canvas 纹理
+let remoteCapWarned = false;
 
 // 你的鸡名：?name= > 每次进来随机（原站那样随机一只；不再记 localStorage，否则永远是同一只）
 const myName = (() => {
@@ -641,12 +664,20 @@ const remoteColorIdx = (info) => {
 function ensureRemote(info) {
   let r = remotes.get(info.id);
   if (!r) {
+    if (remotes.size >= REMOTE_MAX) {
+      if (!remoteCapWarned) {
+        remoteCapWarned = true;
+        console.warn('[farm] roster 超过上限，忽略多余玩家：', REMOTE_MAX);
+      }
+      return null;
+    }
     const chicken = new Chicken({ colorIdx: remoteColorIdx(info), kind: 'player' });
     scene.add(chicken.group);
     r = { id: info.id, chicken, buf: [], name: info.name, hp: 100, ko: false, _ko: false, _key: '', color: info.color, cc: info.cc || '' };
     remotes.set(info.id, r);
     hud.feed(`🐣 ${info.name} 进场了`);
   }
+  if (!r) return null;
   if (info.name && info.name !== r.name) r.name = info.name;
   if (info.color && info.color !== r.color) {      // 他自己上报了羽色就换成他的
     r.color = info.color;

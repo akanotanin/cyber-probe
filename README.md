@@ -132,7 +132,12 @@ sudo bash cyber-probe.run update      # 下载最新包（先校验 sha256）→
   ```bash
   sudo bash cyber-probe.run install --model-source https://<你的模型源>/ --flag-source https://<你的国旗源>/
   ```
-- 确实想换一批资产、不要旧的：加 `--no-keep-assets`。
+  两个参数都只接受 `http(s)://`；非法值会在动系统前被拒绝，不会写进设置。
+- 确实想换一批资产、不要旧的：加 `--no-keep-assets`。**它只对本次 install/update 生效**，
+  不会写回 `farm.conf`；下次升级仍默认沿用。
+- 同机有多个站点都反代到同一个 hub 端口时，首次安装必须用 `--nginx-conf <本站点配置>`
+  明确指定；之后 `update` / 卸载会按 `farm.conf` 里记的路径找回本站点，不会改到别的 vhost。
+- 安装结束若仍有模型/国旗没到位，会明确告警并给出补源命令；不会再把缺资产当成成功。
 - 安装结束若提示「模型/国旗没有全部到位」，说明有文件没下到，站点会用内置方块道具顶替 —— 
   按提示补源后重跑一次 `install` 即可，不影响已有部署。
 
@@ -154,7 +159,8 @@ sudo bash cyber-probe.run update      # 下载最新包（先校验 sha256）→
 - **任务名会公开**：如果任务名就是目标域名／URL，它同样会出现在 `config.js` 里，请用中性名称。
 - **国旗查询只发公网 IP**：内网／环回／共享地址不会被发给第三方；`--no-geo` 可完全关闭。
 - **自托管**：模型／国旗默认只从本站 `vendor/` 加载；只有显式 `--allow-remote-models` 才允许访问模型源。
-  模型可用 `tools/models.sha256` 校验（`bash tools/gen_model_hashes.sh` 生成）。
+  发布包自带 `tools/models.sha256`，安装时强制校验下载与沿用的模型（缺清单会拒绝下载），
+  可用 `bash tools/gen_model_hashes.sh` 重新生成。
 - **同源防护**：反代模板带 CSP、`nosniff`、`Referrer-Policy`、`X-Frame-Options`；联机服只监听回环，
   校验 WebSocket Origin，并按 IP 限制并发和新建连接速率。
 

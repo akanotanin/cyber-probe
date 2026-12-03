@@ -102,6 +102,7 @@ def read_node_ids_local(db):
 
     联机服只按这个白名单接受客户端上报的 n<id>/t<id>；没有它时任何访客都能用
     n900001… 这种「长得像真实 id」的假名单占满 64 个名额（2026-11-04 复审）。
+    读失败返回 None（调用方保留旧白名单），成功但为空返回 []（写入空名单 = fail-closed）。
     """
     import sqlite3
     try:
@@ -110,8 +111,9 @@ def read_node_ids_local(db):
             return [str(r[0]) for r in c.execute('select id from node')]
         finally:
             c.close()
-    except Exception:
-        return []
+    except Exception as e:
+        print(f'  ! 读 node 表失败（本次不更新 NPC 白名单）：{e}', file=sys.stderr)
+        return None
 
 
 def read_rows_ssh(host):
@@ -646,18 +648,21 @@ def nezha_npc_ids(nodes):
 
 
 def write_npc_allowlist(path, ids, ts):
-    """写联机服白名单（n<id>/t<id>，一行一个）。空列表不写、不删旧文件。
+    """写联机服白名单（n<id>/t<id>，一行一个）。
 
     这个文件不是公开文件：它只放在 APPDIR，服务端启动时读；config.js 里仍然只有
     任务名/间隔/国旗码。安装器每次 install/update 会重新生成。
+    ✅ 空列表也写（只剩注释头）：服务端读到文件但零条合法 id 会 fail-closed，
+    不再把「没数据」误当成「没配置 → 相信客户端」。读不到 node 表时调用方不写，
+    以保留旧白名单；那条路径会单独打印告警。
     """
-    if not path or not ids:
+    if not path:
         return 0
     out = pathlib.Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     body = ('# cyber-probe NPC allowlist（由 tools/gen_config.py 于 %s 生成；删掉它=\n'
             '# 退回“完全相信客户端名单”，不建议在公开站点这么做）\n' % ts
-            + '\n'.join(sorted(set(ids))) + '\n')
+            + '\n'.join(sorted(set(ids))) + ('\n' if ids else ''))
     tmp = out.with_name(out.name + '.tmp')
     tmp.write_text(body, encoding='utf-8')
     os.chmod(tmp, 0o644)
@@ -796,7 +801,7 @@ def main():
         if not pathlib.Path(a.db).exists():
             print(f'✗ 找不到数据库 {a.db}', file=sys.stderr)
             sys.exit(1)
-        rows, origin = read_rows_local(a.db), f'本机 {a.db}'
+        rows, origin = read_rows_local(a.db), '本机监控库'
         node_ids = read_node_ids_local(a.db)
     elif a.ssh_host:
         # ⚠ 注释里不能写 ssh 别名：config.js 是公开文件（谁都能下载），别名往往就是主机名
@@ -855,15 +860,16 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(out, render(probes, ts, origin, a.site_name, source='monitor'))
     if a.npc_allow_out:
-        if node_ids or probes:
+        if node_ids is None:
+            # 读不到 node 表 ≠ 没有节点：只写 t 会把所有探针鸡挡掉，旧文件保留更安全。
+            print('⚠ 读不到 hub 的 node 表 → 本次不更新 NPC 白名单（旧文件保留）；'
+                  '检查 DB 后重跑 install', file=sys.stderr)
+        else:
             ids = ['n%s' % i for i in node_ids] + ['t%s' % k for k in probes]
             n = write_npc_allowlist(a.npc_allow_out, ids, ts)
             print(f'NPC 白名单：{n} 条 → {a.npc_allow_out}')
             if probes and not node_ids:
-                print('⚠ 读不到 hub 的 node 表 → 白名单只写网站鸡（t）；'
-                      '页面上若应出现探针鸡，检查 DB/API 后重跑', file=sys.stderr)
-        else:
-            print('（没有节点/任务：不更新 NPC 白名单，现有文件保留）', file=sys.stderr)
+                print('⚠ 读到的 node 表为空 → 白名单只写网站鸡（t）', file=sys.stderr)
     print(f'wrote {out}: {len(probes)} 个探测任务（不含主机名/IP/探测目标）@ {ts}')
     print('国旗：' + json.dumps({t: p.get('flag', '—') for t, p in probes.items()}, ensure_ascii=False))
     if noflag:
