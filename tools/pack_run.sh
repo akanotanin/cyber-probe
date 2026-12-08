@@ -45,6 +45,9 @@ mkdir -p build/pack/site build/pack/server build/pack/tools build/pack/systemd
 cp index.html style.css favicon.svg favicon-32.png apple-touch-icon.png build/pack/site/
 # 公开站点是访客能 View Source 的门面：源码里的注释留给维护者，打包副本里剥掉。
 "$PY" tools/strip_html_comments.py build/pack/site/index.html
+if grep -q '<!--' build/pack/site/index.html; then
+  die "发布副本 index.html 仍含 HTML 注释：strip_html_comments.py 没生效？"
+fi
 cp -r js vendor build/pack/site/
 # ⚠ 模型本体不进包（许可不允许再分发）：安装时由 tools/fetch_models.sh 现下到 webroot
 rm -rf build/pack/site/vendor/models build/pack/site/vendor/flags
